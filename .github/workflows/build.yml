@@ -40,10 +40,13 @@ jobs:
         run: python scripts/make_icon.py
 
       - name: 打包 exe
+        # 注意：Windows runner 的 run 由 pwsh 执行，不能用 cmd 的 ^ 续行，必须写成一条命令
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name FileKit --icon "$env:GITHUB_WORKSPACE\build\app.ico" run.py
+
+      - name: 校验产物
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed ^
-            --name FileKit --icon %GITHUB_WORKSPACE%\build\app.ico ^
-            run.py
+          if (-not (Test-Path "dist\FileKit.exe")) { throw "没有生成 dist\FileKit.exe" }
+          Get-Item "dist\FileKit.exe" | Select-Object Name, @{ n = "体积(MB)"; e = { [math]::Round($_.Length / 1MB, 2) } }
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
