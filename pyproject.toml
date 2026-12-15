@@ -30,8 +30,9 @@ filekit = "filekit.cli:main"
 filekit-gui = "filekit.ui.app:main"
 
 [project.urls]
-Homepage = "https://github.com/your-name/filekit"
-Source = "https://gitee.com/your-name/filekit"
+Homepage = "https://github.com/Julian-Pu/fileKit"
+Source = "https://gitee.com/zihengpu/file-kit"
+Issues = "https://github.com/Julian-Pu/fileKit/issues"
 
 [tool.setuptools.dynamic]
 version = { attr = "filekit.__version__" }

@@ -63,8 +63,8 @@
 ### 方式二：源码运行
 
 ```powershell
-git clone https://github.com/your-name/filekit.git
-cd filekit
+git clone https://github.com/Julian-Pu/fileKit.git
+cd fileKit
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -228,16 +228,16 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Cli
 ## 上传到 GitHub / Gitee
 
 ```powershell
-git init
+git init -b main
 git add .
 git commit -m "feat: FileKit 1.0.0 文件批量管理工具"
 
 # GitHub
-git remote add github https://github.com/<你的用户名>/filekit.git
+git remote add github https://github.com/Julian-Pu/fileKit.git
 git push -u github main
 
 # Gitee（两个远端可以共存）
-git remote add gitee https://gitee.com/<你的用户名>/filekit.git
+git remote add gitee https://gitee.com/zihengpu/file-kit.git
 git push -u gitee main
 
 # 打标签后推送，GitHub Actions 会自动构建 exe 并附到 Release
