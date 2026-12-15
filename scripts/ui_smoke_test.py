@@ -19,10 +19,13 @@ try:  # 英文 Windows / CI 的 stdout 可能是 cp1252，中文与符号会报 
 except Exception:  # pragma: no cover
     pass
 
-from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QStyleOptionViewItem  # noqa: E402
 
 from filekit.ui.main_window import MainWindow  # noqa: E402
 from filekit.ui.theme import apply_theme  # noqa: E402
+from filekit.ui.widgets import FileTableModel, LocateButtonDelegate  # noqa: E402
 from filekit.core import journal  # noqa: E402
 
 # 冒烟测试的批次别写进用户真实数据目录
@@ -94,6 +97,78 @@ def main() -> int:
     print("统计栏：", stats)
     if "已勾选 5 项" not in stats:
         failures.append("勾选统计不正确")
+
+    # 1b) 大小条件：下拉框 ≥ / 单位 KB，必须真的过滤掉小文件
+    scan_page.filter_panel.min_size.value.setText("5")
+    scan_page.filter_panel.min_size.unit.setCurrentText("KB")
+    if not run_action(app, window, scan_page.scan_btn.click):
+        failures.append("按大小扫描超时")
+    big_rows = scan_page._model.rowCount()
+    print(f"大小筛选 ≥ 5KB：{big_rows} 行")
+    if big_rows != 2:
+        failures.append(f"≥ 5KB 应剩 2 个文件，实际 {big_rows}")
+
+    # 反过来 ≤ 1KB 应该只剩 3 个小文件
+    scan_page.filter_panel.min_size.op.setCurrentIndex(1)  # ≤
+    scan_page.filter_panel.min_size.value.setText("1")
+    if not run_action(app, window, scan_page.scan_btn.click):
+        failures.append("按大小扫描超时（≤）")
+    small_rows = scan_page._model.rowCount()
+    print(f"大小筛选 ≤ 1KB：{small_rows} 行")
+    if small_rows != 3:
+        failures.append(f"≤ 1KB 应剩 3 个文件，实际 {small_rows}")
+
+    # 非法输入要给出提示而不是静默忽略
+    scan_page.filter_panel.min_size.value.setText("abc")
+    problems = scan_page.filter_panel.errors()
+    if not problems:
+        failures.append("非法大小输入未被识别")
+    scan_page.filter_panel.reset()
+
+    if not run_action(app, window, scan_page.scan_btn.click):
+        failures.append("恢复全量扫描超时")
+    if scan_page._model.rowCount() != 5:
+        failures.append("清空条件后应恢复 5 行")
+
+    # 1c) 排序：表头要出现 ↑/↓，状态栏要写明排序依据
+    scan_page.table.sortByColumn(FileTableModel.COL_SIZE, Qt.DescendingOrder)
+    app.processEvents()
+    header = scan_page._model.headerData(FileTableModel.COL_SIZE, Qt.Horizontal, Qt.DisplayRole)
+    print("大小列头：", header, "｜", scan_page.sort_label.text())
+    if "↓" not in str(header):
+        failures.append(f"排序列头没有方向标识：{header}")
+    if "大小" not in scan_page.sort_label.text():
+        failures.append("排序状态提示不正确")
+    top = scan_page._model.records()[0].name
+    if top != "c.mp4":
+        failures.append(f"按大小降序首行应为 c.mp4，实际 {top}")
+    scan_page.table.sortByColumn(FileTableModel.COL_SIZE, Qt.AscendingOrder)
+    app.processEvents()
+    if "↑" not in str(scan_page._model.headerData(FileTableModel.COL_SIZE, Qt.Horizontal, Qt.DisplayRole)):
+        failures.append("正序时列头没有 ↑")
+
+    # 1d) 位置列每行都有「打开位置」按钮，点击能命中
+    idx = scan_page._model.index(0, FileTableModel.COL_DIR)
+    rect = scan_page.table.visualRect(idx)
+    delegate = scan_page.table.itemDelegateForColumn(FileTableModel.COL_DIR)
+    if not isinstance(delegate, LocateButtonDelegate):
+        failures.append("位置列没有绑定「打开位置」按钮代理")
+    else:
+        option = QStyleOptionViewItem()
+        option.rect = rect
+        hits: list[int] = []
+        delegate.locateRequested.connect(lambda i: hits.append(i.row()))
+        chip = LocateButtonDelegate.chip_rect(rect)
+        event = QMouseEvent(
+            QEvent.MouseButtonRelease,
+            QPointF(chip.center()),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        if not delegate.editorEvent(event, scan_page._model, option, idx) or hits != [0]:
+            failures.append("点击位置列按钮没有触发定位")
+        print("位置列按钮命中：", hits)
 
     # 2) 重命名预览
     rename_page = window.pages[1]

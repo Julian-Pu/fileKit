@@ -24,7 +24,8 @@
 | 重命名 | 插入日期 | 取文件修改时间或当前时间，格式 `yyyyMMdd_HHmmss` 可自定义 |
 | 重命名 | 大小写 / 改扩展名 / 清理非法字符 | 批量改 `jpg → jpeg`、去掉 `?*:` 等 Windows 非法字符 |
 | 重命名 | 规则自由组合 | 多条规则从上到下依次执行，实时预览「原名 → 新名 → 状态」 |
-| 查找 | 按大小查找 | `≥ 10MB`、`≤ 500KB` 双向限制，支持 KB/MB/GB 写法 |
+| 查找 | 按大小查找 | 比较符 `≥ / ≤ / ＝` 与单位 `B~TB` 都是下拉框，下限～上限可组合；输入非法会提示而不是静默忽略 |
+| 查找 | 结果排序 | 点列头按名称 / 类型 / 大小 / 修改时间 / 位置排序，列头显示 `↑ ↓`，状态栏同步显示当前排序依据 |
 | 查找 | 按格式查找 | `jpg,png,mp4` 或通配符 `IMG_*.jpg`，也可排除某类格式 |
 | 查找 | 按名称 / 路径查找 | 关键字包含匹配，可只看某个子目录 |
 | 查找 | 隐藏文件、子目录开关 | 默认跳过 `.git`、`node_modules`、`$RECYCLE.BIN` 等目录 |
@@ -38,7 +39,7 @@
 | 通用 | 数据目录可改 | 设置页「更改…」换到任意盘，已有记录自动迁移，指针存 `%APPDATA%\FileKit\config.json` |
 | 通用 | 导出清单 | 扫描结果导出 CSV（UTF-8 BOM，Excel 直接打开） |
 | 通用 | 长路径支持 | 内部统一使用 `\\?\` 扩展路径，超过 260 字符的路径也能处理 |
-| 通用 | 拖拽 / 双击定位 | 文件夹可拖进窗口，双击结果在资源管理器定位文件 |
+| 通用 | 拖拽 / 双击定位 | 文件夹可拖进窗口；每行「位置」列自带「打开位置」小按钮，双击行也能定位 |
 | 通用 | 命令行 | `scan / rename / archive / delete / move / dupes / empty / undo` 八个子命令 |
 
 ## 界面预览
@@ -93,9 +94,9 @@ python run.py            # 图形界面
 ### 1. 扫描与筛选
 
 1. 顶部选择或拖入目录；
-2. 填写条件：`格式` 写 `jpg,png`，`大小` 写 `≥ 10MB` 这类表达式；
-3. 点「开始扫描」，结果按名称/大小/时间点击表头排序；
-4. 勾选目标后执行：移动到…、复制到…、删除到回收站、永久删除、导出 CSV。
+2. 填写条件：`格式` 写 `jpg,png`；`大小` 用两组下拉框组合——左边默认 `≥`、右边默认 `≤`，中间填数字、右边选单位（`B / KB / MB / GB / TB`），留空表示该侧不限；
+3. 点「开始扫描」，点列头按名称 / 类型 / 大小 / 修改时间 / 位置排序，当前排序列的列头会带上 `↑` 或 `↓`，再点一次切换正序反序；
+4. 勾选目标后执行：移动到…、复制到…、删除到回收站、永久删除、导出 CSV；每行「位置」列右侧的「打开位置」按钮可直接在资源管理器里定位该文件。
 
 > 未勾选任何行时，操作作用于表格里选中的行，省去逐个打勾。
 
@@ -148,6 +149,9 @@ python run.py --help                          # 或安装后直接 filekit --hel
 
 # 找出 5MB 以上的 jpg
 python run.py scan D:\照片 --ext jpg --min-size 5MB
+
+# 命令行里带不带比较符都一样（≥ / ≤ 会被忽略，方向由 --min-size / --max-size 决定）
+python run.py scan D:\视频 --ext mp4 --min-size "≥5GB" --max-size "≤20GB"
 
 # 预览：给所有文件加 (1) 后缀（默认不落盘）
 python run.py rename D:\照片 --add-suffix "(1)"
@@ -267,7 +271,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Cli
 ```powershell
 git init -b main
 git add .
-git commit -m "feat: FileKit 1.2.0 文件批量管理工具"
+git commit -m "feat: FileKit 1.3.0 文件批量管理工具"
 
 # GitHub
 git remote add github https://github.com/Julian-Pu/fileKit.git
@@ -278,9 +282,9 @@ git remote add gitee https://gitee.com/zihengpu/file-kit.git
 git push -u gitee main
 
 # 打标签（只作为版本标记，不自动发 Release、不上传 exe）
-git tag v1.2.0
-git push github v1.2.0
-git push gitee v1.2.0
+git tag v1.3.0
+git push github v1.3.0
+git push gitee v1.3.0
 ```
 
 > 国内网络直连 `github.com:443` 常被阻断。可行做法是走 SSH 的 443 端口（`ssh.github.com:443`）+ 仓库部署密钥，具体配置见 [docs/部署与发版指南.md](docs/部署与发版指南.md) 第 8 节。

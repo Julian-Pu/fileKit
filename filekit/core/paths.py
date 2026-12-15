@@ -65,11 +65,14 @@ def human_size(size: float | None) -> str:
 
 _SIZE_RE = re.compile(r"^([\d.]+)\s*([kmgtp]?)(?:i?b)?$", re.IGNORECASE)
 _MULTIPLIER = {"": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3, "t": 1024 ** 4, "p": 1024 ** 5}
+# 用户习惯连比较符一起敲（"≥5GB"、"<=1G"、"=100MB"），解析时先把符号剥掉
+_SIZE_PREFIX_RE = re.compile(r"^(?:>=|<=|=>|=<|≥|≤|>|<|＞|＜|＝|=)\s*")
 
 
 def parse_size(text: str | None) -> int | None:
-    """解析 ``10MB`` / ``1.5g`` / ``500`` 这类大小文本，返回字节数。
+    """解析 ``10MB`` / ``1.5g`` / ``≥5GB`` / ``500`` 这类大小文本，返回字节数。
 
+    比较符（``≥ ≤ > < =`` 及其 ASCII 写法）会被忽略——大小上下限由调用方决定。
     空字符串或非法输入返回 ``None``（表示不限制）。
     """
     if text is None:
@@ -79,6 +82,9 @@ def parse_size(text: str | None) -> int | None:
         return None
     for cn, en in (("千字节", "k"), ("兆字节", "m"), ("吉字节", "g"), ("兆", "m"), ("吉", "g")):
         t = t.replace(cn, en)
+    t = _SIZE_PREFIX_RE.sub("", t)
+    if not t:
+        return None
     m = _SIZE_RE.match(t)
     if not m:
         return None

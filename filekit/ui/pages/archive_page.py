@@ -8,6 +8,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -30,6 +31,7 @@ from ...core.models import ConflictPolicy, OpResult
 from ..widgets import (
     FilterPanel,
     PathPicker,
+    SortStateMixin,
     TaskRunner,
     card,
     combo_policy,
@@ -42,7 +44,7 @@ from ..widgets import (
 )
 
 
-class ArchiveModel(QAbstractTableModel):
+class ArchiveModel(QAbstractTableModel, SortStateMixin):
     """归档预览表：勾选、名称、修改时间、大小、现在位置、归档到。"""
 
     HEADERS = ("", "名称", "修改时间", "大小", "现在位置", "归档到")
@@ -113,9 +115,11 @@ class ArchiveModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):  # noqa: N802
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
-            return self.HEADERS[section]
+            return self.header_text(section)
         if orientation == Qt.Horizontal and role == Qt.TextAlignmentRole and section == self.COL_SIZE:
             return int(Qt.AlignRight | Qt.AlignVCenter)
+        if orientation == Qt.Horizontal and role == Qt.FontRole:
+            return self.header_font(section, QApplication.font())
         return None
 
     def flags(self, index):
@@ -175,6 +179,26 @@ class ArchiveModel(QAbstractTableModel):
             self.dataChanged.emit(index, index, [Qt.CheckStateRole])
             return True
         return False
+
+    # -------------------------------------------------- 排序
+    def sort(self, column: int, order=Qt.AscendingOrder) -> None:  # noqa: N802
+        if column <= 0 or not self._items:
+            return
+        reverse = order == Qt.DescendingOrder
+        if column == self.COL_SIZE:
+            key = lambda i: i.record.size  # noqa: E731
+        elif column == self.COL_TIME:
+            key = lambda i: i.record.mtime  # noqa: E731
+        elif column == self.COL_NAME:
+            key = lambda i: paths.natural_key(i.record.name)  # noqa: E731
+        elif column == self.COL_TO:
+            key = lambda i: (archive.folder_text(i.record.mtime, self._granularity), paths.natural_key(i.record.name))  # noqa: E731
+        else:
+            key = lambda i: (i.record.parent.lower(), paths.natural_key(i.record.name))  # noqa: E731
+        self.layoutAboutToBeChanged.emit()
+        self._items.sort(key=key, reverse=reverse)
+        self.layoutChanged.emit()
+        self._set_sort_state(column, order)
 
 
 class ArchivePage(QWidget):
@@ -387,6 +411,10 @@ class ArchivePage(QWidget):
         root = self.picker.path()
         if not root or not os.path.isdir(paths.long_path(root)):
             QMessageBox.warning(self, "提示", "请先选择一个存在的文件夹。")
+            return
+        problems = self.filter_panel.errors()
+        if problems:
+            QMessageBox.warning(self, "大小条件有误", "\n".join(problems))
             return
         self._source = root
         settings().setValue("last_dir", root)

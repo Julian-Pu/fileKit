@@ -19,13 +19,14 @@ try:  # 英文 Windows 的 stdout 可能是 cp1252
 except Exception:  # pragma: no cover
     pass
 
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from filekit.core import archive, dupes, rename, scan as scanner  # noqa: E402
 from filekit.core.models import FileRecord, ScanFilter  # noqa: E402
 from filekit.ui.main_window import MainWindow  # noqa: E402
 from filekit.ui.theme import apply_theme, make_app_icon  # noqa: E402
+from filekit.ui.widgets import FileTableModel  # noqa: E402
 
 OUT_DIR = os.path.join(ROOT, "docs", "screenshots")
 
@@ -163,6 +164,7 @@ def main() -> int:
     ]
     # 某些镜头需要先切换一下控件状态（例如归档页切到目录树视图）
     prepare = {
+        "01-scan": lambda: scan_page.table.sortByColumn(FileTableModel.COL_SIZE, Qt.DescendingOrder),
         "06-journal": lambda: journal_page.records.setCurrentRow(0),
         "07-archive-tree": lambda: archive_page.tree_btn.click(),
     }

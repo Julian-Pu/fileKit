@@ -6,10 +6,22 @@ import os
 import subprocess
 import threading
 
-from PySide6.QtCore import QAbstractTableModel, QFileInfo, QModelIndex, QObject, QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QEvent,
+    QFileInfo,
+    QModelIndex,
+    QObject,
+    QRect,
+    QSettings,
+    Qt,
+    QThread,
+    Signal,
+)
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -21,6 +33,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -35,6 +50,43 @@ SETTINGS_APP = "文件处理工具"
 
 def settings() -> QSettings:
     return QSettings(SETTINGS_ORG, SETTINGS_APP)
+
+
+SORT_ARROWS = {Qt.AscendingOrder: "↑", Qt.DescendingOrder: "↓"}
+
+
+def sort_order_value(order) -> int:
+    """把 Qt.SortOrder（枚举）转成信号里能传的 int。"""
+    return int(getattr(order, "value", order))
+
+
+class SortStateMixin:
+    """记录「当前排序列 + 方向」，让表头文字后面自动挂 ↑ / ↓，一眼看出排序依据。"""
+
+    _sort_column = -1
+    _sort_order = Qt.AscendingOrder
+
+    def header_text(self, section: int) -> str:
+        base = self.HEADERS[section]
+        if section == self._sort_column:
+            return f"{base} {SORT_ARROWS[self._sort_order]}"
+        return base
+
+    def sort_state(self) -> tuple[int, Qt.SortOrder]:
+        return self._sort_column, self._sort_order
+
+    def _set_sort_state(self, column: int, order: Qt.SortOrder) -> None:
+        self._sort_column = int(column)
+        self._sort_order = order
+        self.headerDataChanged.emit(Qt.Horizontal, 0, len(self.HEADERS) - 1)
+
+    def header_font(self, section: int, base_font):
+        """排序中的列头加粗，配合箭头更容易扫到。"""
+        if section != self._sort_column:
+            return None
+        font = type(base_font)(base_font)
+        font.setBold(True)
+        return font
 
 
 def open_in_explorer(path: str, select: bool = False) -> None:
@@ -117,11 +169,12 @@ class PathPicker(QWidget):
 # ---------------------------------------------------------------- 文件表格
 
 
-class FileTableModel(QAbstractTableModel):
+class FileTableModel(QAbstractTableModel, SortStateMixin):
     """扫描结果表格模型：勾选、排序、图标、右对齐大小列。"""
 
     HEADERS = ("", "名称", "类型", "大小", "修改时间", "位置")
     COL_CHECK, COL_NAME, COL_TYPE, COL_SIZE, COL_TIME, COL_DIR = range(6)
+    sortChanged = Signal(int, int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -186,9 +239,11 @@ class FileTableModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):  # noqa: N802
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
-            return self.HEADERS[section]
+            return self.header_text(section)
         if orientation == Qt.Horizontal and role == Qt.TextAlignmentRole and section == self.COL_SIZE:
             return int(Qt.AlignRight | Qt.AlignVCenter)
+        if orientation == Qt.Horizontal and role == Qt.FontRole:
+            return self.header_font(section, QApplication.font())
         return None
 
     def flags(self, index):
@@ -285,21 +340,26 @@ class FileTableModel(QAbstractTableModel):
         self.layoutAboutToBeChanged.emit()
         self._records.sort(key=key, reverse=reverse)
         self.layoutChanged.emit()
+        self._set_sort_state(column, order)
+        self.sortChanged.emit(int(column), sort_order_value(order))
 
 
-def make_table(model, stretch_column: int = 1, widths: dict[int, int] | None = None) -> QTableView:
+def make_table(model, stretch_column: int = 1, widths: dict[int, int] | None = None, sortable: bool | None = None) -> QTableView:
     table = QTableView()
     table.setModel(model)
     table.setSelectionBehavior(QAbstractItemView.SelectRows)
     table.setSelectionMode(QAbstractItemView.ExtendedSelection)
     table.setAlternatingRowColors(True)
     table.setShowGrid(False)
-    table.setSortingEnabled(True)
+    # 只有实现了 sort() 的模型才开排序，避免点了表头没反应却亮着箭头
+    if sortable is None:
+        sortable = hasattr(model, "sort_state")
+    table.setSortingEnabled(bool(sortable))
     table.setWordWrap(False)
     table.verticalHeader().setVisible(False)
     table.verticalHeader().setDefaultSectionSize(28)
     table.horizontalHeader().setHighlightSections(False)
-    table.horizontalHeader().setSortIndicatorShown(False)
+    table.horizontalHeader().setSortIndicatorShown(False)  # 用表头文字里的 ↑↓，不叠系统箭头
     table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
     table.horizontalHeader().setStretchLastSection(True)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -309,6 +369,57 @@ def make_table(model, stretch_column: int = 1, widths: dict[int, int] | None = N
     for col, width in (widths or {}).items():
         table.setColumnWidth(col, width)
     return table
+
+
+class LocateButtonDelegate(QStyledItemDelegate):
+    """在「位置」列右侧画一个「打开位置」小按钮，点它直接在资源管理器定位该文件。"""
+
+    locateRequested = Signal(QModelIndex)
+
+    CHIP_TEXT = "打开位置"
+    CHIP_WIDTH = 68
+    CHIP_HEIGHT = 20
+
+    @classmethod
+    def chip_rect(cls, cell: QRect) -> QRect:
+        return QRect(
+            cell.right() - cls.CHIP_WIDTH - 4,
+            cell.center().y() - cls.CHIP_HEIGHT // 2,
+            cls.CHIP_WIDTH,
+            cls.CHIP_HEIGHT,
+        )
+
+    def paint(self, painter, option, index) -> None:  # noqa: D102
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = opt.text
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+
+        chip = self.chip_rect(opt.rect)
+        text_rect = QRect(opt.rect.left() + 6, opt.rect.top(), max(0, chip.left() - opt.rect.left() - 12), opt.rect.height())
+        painter.save()
+        painter.setPen(QColor("#7A8093"))
+        elided = painter.fontMetrics().elidedText(text, Qt.ElideMiddle, text_rect.width())
+        painter.drawText(text_rect, int(Qt.AlignLeft | Qt.AlignVCenter), elided)
+
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(QPen(QColor("#CBD8F6"), 1))
+        painter.setBrush(QColor("#F3F7FF"))
+        painter.drawRoundedRect(chip, 9, 9)
+        font = painter.font()
+        font.setPointSizeF(max(8.0, font.pointSizeF() - 1.0))
+        painter.setFont(font)
+        painter.setPen(QColor("#2F6BFF"))
+        painter.drawText(chip, int(Qt.AlignCenter), self.CHIP_TEXT)
+        painter.restore()
+
+    def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
+        if event.type() == QEvent.MouseButtonRelease and self.chip_rect(option.rect).contains(event.pos()):
+            self.locateRequested.emit(index)
+            return True
+        return False
 
 
 # ---------------------------------------------------------------- 后台任务
@@ -397,6 +508,98 @@ class TaskRunner(QObject):
 # ---------------------------------------------------------------- 筛选面板
 
 
+SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
+SIZE_UNIT_FACTOR = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
+SIZE_OPERATORS = (("≥", ">="), ("≤", "<="), ("＝", "="))
+
+
+class SizeInput(QWidget):
+    """大小条件：比较符下拉 + 数值 + 单位下拉。
+
+    数值留空表示这一侧不限制；也可以直接写 ``5GB``，此时以写死的单位为准。
+    """
+
+    def __init__(self, operator: str = ">=", unit: str = "MB", placeholder: str = "如 5", parent=None) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        self.op = QComboBox()
+        for text, value in SIZE_OPERATORS:
+            self.op.addItem(text, value)
+        self.op.setCurrentIndex(max(0, self.op.findData(operator)))
+        self.op.setFixedWidth(46)
+        self.op.setToolTip("比较符：≥ 不小于 ／ ≤ 不大于 ／ ＝ 等于")
+
+        self.value = QLineEdit()
+        self.value.setPlaceholderText(placeholder)
+        self.value.setClearButtonEnabled(True)
+        self.value.setFixedWidth(64)
+        self.value.setToolTip("只填数字就按右侧单位换算；也可以直接写 5GB。留空表示不限。")
+
+        self.unit = QComboBox()
+        for text in SIZE_UNITS:
+            self.unit.addItem(text, text)
+        self.unit.setCurrentIndex(max(0, self.unit.findData(unit)))
+        self.unit.setFixedWidth(60)
+
+        layout.addWidget(self.op)
+        layout.addWidget(self.value)
+        layout.addWidget(self.unit)
+        layout.addStretch(0)
+
+    def operator(self) -> str:
+        return str(self.op.currentData() or ">=")
+
+    def raw(self) -> str:
+        return self.value.text().strip()
+
+    def clear(self) -> None:
+        self.value.clear()
+
+    def valid(self) -> bool:
+        raw = self.raw()
+        return not raw or paths.parse_size(raw) is not None
+
+    def bytes(self) -> int | None:
+        raw = self.raw()
+        if not raw:
+            return None
+        parsed = paths.parse_size(raw)
+        if parsed is None:
+            return None
+        if any(ch.isalpha() or ch in "兆吉千字" for ch in raw):
+            return parsed  # 自带单位，按字面值
+        return int(parsed * SIZE_UNIT_FACTOR.get(str(self.unit.currentData()), 1))
+
+    def constraint(self) -> tuple[str, int | None]:
+        return self.operator(), self.bytes()
+
+    def text(self) -> str:
+        if not self.raw():
+            return ""
+        unit = self.unit.currentData() or ""
+        return f"{self.op.currentText()}{self.raw()}"
+
+
+def merge_size_constraints(constraints) -> tuple[int | None, int | None]:
+    """把多条 (op, bytes) 收拢成一个 [下限, 上限] 区间；'=' 同时当下限和上限。"""
+    lower: int | None = None
+    upper: int | None = None
+    for op, value in constraints:
+        if value is None:
+            continue
+        if op == "=":
+            lower = value if lower is None else max(lower, value)
+            upper = value if upper is None else min(upper, value)
+        elif op == ">=":
+            lower = value if lower is None else max(lower, value)
+        else:
+            upper = value if upper is None else min(upper, value)
+    return lower, upper
+
+
 class FilterPanel(QFrame):
     """通用的扩展名 / 名称 / 大小 / 递归等筛选控件。"""
 
@@ -417,12 +620,8 @@ class FilterPanel(QFrame):
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("文件名包含…")
         self.name_edit.setClearButtonEnabled(True)
-        self.min_size = QLineEdit()
-        self.min_size.setPlaceholderText("≥ 如 10MB")
-        self.min_size.setFixedWidth(96)
-        self.max_size = QLineEdit()
-        self.max_size.setPlaceholderText("≤ 如 1G")
-        self.max_size.setFixedWidth(96)
+        self.min_size = SizeInput(">=", "MB", "如 5")
+        self.max_size = SizeInput("<=", "GB", "如 2")
 
         grid.addWidget(QLabel("格式"), 0, 0)
         grid.addWidget(self.ext_edit, 0, 1)
@@ -433,7 +632,11 @@ class FilterPanel(QFrame):
             size_box = QHBoxLayout()
             size_box.setSpacing(6)
             size_box.addWidget(self.min_size)
+            dash = QLabel("～")
+            dash.setObjectName("Hint")
+            size_box.addWidget(dash)
             size_box.addWidget(self.max_size)
+            size_box.addStretch(1)
             grid.addLayout(size_box, 0, 5)
         grid.setColumnStretch(1, 3)
         grid.setColumnStretch(3, 3)
@@ -463,19 +666,35 @@ class FilterPanel(QFrame):
         self.name_edit.clear()
         self.min_size.clear()
         self.max_size.clear()
+        self.min_size.op.setCurrentIndex(0)
+        self.max_size.op.setCurrentIndex(1)
         self.recursive_box.setChecked(True)
         self.hidden_box.setChecked(False)
         self.dirs_box.setChecked(False)
 
+    def errors(self) -> list[str]:
+        """返回大小条件的填写问题（用于执行前提醒，而不是静默忽略）。"""
+        problems: list[str] = []
+        for widget, side in ((self.min_size, "下限"), (self.max_size, "上限")):
+            if not widget.valid():
+                problems.append(f"大小{side}「{widget.text()}」无法识别，请填数字，例如 5 或 5GB。")
+        lo, hi = merge_size_constraints([self.min_size.constraint(), self.max_size.constraint()])
+        if lo is not None and hi is not None and lo > hi:
+            problems.append(
+                f"大小区间不成立：下限 {paths.human_size(lo)} 大于上限 {paths.human_size(hi)}。"
+            )
+        return problems
+
     def value(self) -> ScanFilter:
+        lo, hi = merge_size_constraints([self.min_size.constraint(), self.max_size.constraint()])
         return ScanFilter(
             recursive=self.recursive_box.isChecked(),
             include_hidden=self.hidden_box.isChecked(),
             include_dirs=self.dirs_box.isChecked(),
             extensions=paths.parse_ext_text(self.ext_edit.text()),
             name_contains=self.name_edit.text().strip(),
-            min_size=paths.parse_size(self.min_size.text()),
-            max_size=paths.parse_size(self.max_size.text()),
+            min_size=lo,
+            max_size=hi,
         )
 
     def extensions(self) -> set[str]:

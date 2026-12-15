@@ -23,6 +23,7 @@ from ...core.models import ConflictPolicy, OpResult
 from ..widgets import (
     FileTableModel,
     FilterPanel,
+    LocateButtonDelegate,
     PathPicker,
     TaskRunner,
     card,
@@ -33,6 +34,7 @@ from ..widgets import (
     policy_combo,
     section_label,
     settings,
+    sort_order_value,
 )
 
 
@@ -106,20 +108,24 @@ class ScanPage(QWidget):
             toolbar.addWidget(btn)
         table_card.body.addLayout(toolbar)
 
-        self.table = make_table(self._model, widths={2: 70, 3: 96, 4: 140})
+        self.table = make_table(self._model, widths={2: 70, 3: 96, 4: 140, 5: 220}, sortable=True)
         self.table.setColumnWidth(1, 250)
+        self._locate_delegate = LocateButtonDelegate(self.table)
+        self.table.setItemDelegateForColumn(FileTableModel.COL_DIR, self._locate_delegate)
+        self._locate_delegate.locateRequested.connect(self._open_row_location)
         table_card.body.addWidget(self.table, 1)
 
         stats_row = QHBoxLayout()
         self.stats = QLabel("尚未扫描")
         self.stats.setObjectName("Stat")
         stats_row.addWidget(self.stats, 1)
+        self.sort_label = QLabel("未排序（点列头排序）")
+        self.sort_label.setObjectName("Hint")
+        self.sort_label.setToolTip("点一次列头按正序，再点一次切反序；当前排序列的列头会显示 ↑ / ↓")
+        stats_row.addWidget(self.sort_label)
         self.export_btn = QPushButton("导出 CSV")
         self.export_btn.setObjectName("Link")
-        self.locate_btn = QPushButton("打开位置")
-        self.locate_btn.setObjectName("Link")
         stats_row.addWidget(self.export_btn)
-        stats_row.addWidget(self.locate_btn)
         table_card.body.addLayout(stats_row)
         outer.addWidget(table_card, 1)
 
@@ -134,8 +140,8 @@ class ScanPage(QWidget):
         self.recycle_btn.clicked.connect(lambda: self._delete(True))
         self.purge_btn.clicked.connect(lambda: self._delete(False))
         self.export_btn.clicked.connect(self.export_csv)
-        self.locate_btn.clicked.connect(self._locate)
         self.table.doubleClicked.connect(self._locate)
+        self._model.sortChanged.connect(self._on_sort_changed)
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._update_stats())
         self._model.dataChanged.connect(lambda *_: self._update_stats())
         self._model.modelReset.connect(lambda *_: self._update_stats())
@@ -146,6 +152,10 @@ class ScanPage(QWidget):
         root = self.picker.path()
         if not root or not os.path.isdir(paths.long_path(root)):
             QMessageBox.warning(self, "提示", "请先选择一个存在的文件夹。")
+            return
+        problems = self.filter_panel.errors()
+        if problems:
+            QMessageBox.warning(self, "大小条件有误", "\n".join(problems))
             return
         filt = self.filter_panel.value()
         self._root = root
@@ -278,6 +288,17 @@ class ScanPage(QWidget):
         target, _ = self._targets()
         if target:
             open_in_explorer(target[0], select=True)
+
+    def _open_row_location(self, index) -> None:
+        """点「位置」列里的小按钮：直接在资源管理器里定位这一行的文件。"""
+        rows = self._model.records()
+        if 0 <= index.row() < len(rows):
+            open_in_explorer(rows[index.row()].path, select=True)
+
+    def _on_sort_changed(self, column: int, order: int) -> None:
+        names = {1: "名称", 2: "类型", 3: "大小", 4: "修改时间", 5: "位置"}
+        arrow = "↑ 正序" if order == sort_order_value(Qt.AscendingOrder) else "↓ 反序"
+        self.sort_label.setText(f"排序：{names.get(column, '')} {arrow}")
 
     # ------------------------------------------------------------ 任务回调
     def _run(self, title: str, job, tag: str) -> None:

@@ -51,8 +51,15 @@ def test_paths() -> None:
     assert paths.parse_size("10MB") == 10 * 1024 * 1024
     assert paths.parse_size("1.5g") == int(1.5 * 1024 ** 3)
     assert paths.parse_size("500") == 500
+    # 界面上常把比较符一起敲进去，不能被当成非法输入而静默忽略
+    assert paths.parse_size("≥5GB") == 5 * 1024 ** 3
+    assert paths.parse_size("≤ 1G") == 1024 ** 3
+    assert paths.parse_size(">=2MB") == 2 * 1024 * 1024
+    assert paths.parse_size("=100KB") == 100 * 1024
+    assert paths.parse_size("＞3吉") == 3 * 1024 ** 3
     assert paths.parse_size("") is None
     assert paths.parse_size("abc") is None
+    assert paths.parse_size("≥") is None
     assert paths.human_size(2048) == "2.00 KB"
     assert paths.human_size(0) == "0 B"
     assert paths.sanitize_name('a?b*c.txt') == "a_b_c.txt"
