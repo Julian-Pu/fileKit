@@ -11,6 +11,12 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# CI 上（英文 Windows）stdout 可能是 cp1252，打不出 ✓ 和中文，这里统一切到 UTF-8
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # pragma: no cover
+    pass
+
 from filekit.core import archive, dupes, journal, ops, paths, rename, scan as scanner  # noqa: E402
 from filekit.core.models import ConflictPolicy, FileRecord, ScanFilter  # noqa: E402
 

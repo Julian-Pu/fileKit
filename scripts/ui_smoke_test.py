@@ -14,6 +14,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+try:  # 英文 Windows / CI 的 stdout 可能是 cp1252，中文与符号会报 UnicodeEncodeError
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # pragma: no cover
+    pass
+
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from filekit.ui.main_window import MainWindow  # noqa: E402
