@@ -159,6 +159,7 @@ class OpResult:
     failed: list[tuple[str, str]] = field(default_factory=list)
     total_bytes: int = 0
     cancelled: bool = False
+    notes: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -175,6 +176,8 @@ class OpResult:
             text += f"，失败 {len(self.failed)} 项"
         if self.cancelled:
             text += "，已取消"
+        if self.notes:
+            text += "；" + "；".join(self.notes)
         return text
 
     def error_text(self, limit: int = 8) -> str:

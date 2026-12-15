@@ -17,7 +17,7 @@ sys.path.insert(0, ROOT)
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from filekit.core import dupes, rename, scan as scanner  # noqa: E402
+from filekit.core import archive, dupes, rename, scan as scanner  # noqa: E402
 from filekit.core.models import FileRecord, ScanFilter  # noqa: E402
 from filekit.ui.main_window import MainWindow  # noqa: E402
 from filekit.ui.theme import apply_theme, make_app_icon  # noqa: E402
@@ -54,6 +54,32 @@ def build_demo() -> str:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as fp:
             fp.truncate(size)
+    # 给样本文件铺开修改时间，让「时间归档」页有真实的年份分布
+    dates = {
+        "IMG_20240301_海边日落(1).jpg": (2024, 3, 1),
+        "IMG_20240301_海边日落(2).jpg": (2024, 3, 1),
+        "IMG_20240302_古镇清晨.jpg": (2024, 3, 2),
+        "会议纪要.txt": (2025, 6, 18),
+        "年度预算.xlsx": (2025, 1, 9),
+        "宣传片.mp4": (2023, 11, 20),
+        "产品手册.pdf": (2023, 12, 4),
+        "2024 旅行\\IMG_20240410_雪山.jpg": (2024, 4, 10),
+        "2024 旅行\\IMG_20240411_湖泊.jpg": (2024, 4, 11),
+        "2024 旅行\\行程安排.docx": (2024, 4, 8),
+        "待整理\\未命名文档.txt": (2022, 7, 15),
+        "待整理\\未命名文档 - 副本.txt": (2022, 7, 15),
+        "待整理\\安装包.exe": (2022, 7, 16),
+        "素材\\图标\\logo.svg": (2023, 2, 27),
+        "素材\\图标\\favicon.ico": (2023, 2, 27),
+    }
+    import time as _time
+
+    for rel, (y, m, d) in dates.items():
+        ts = _time.mktime((y, m, d, 10, 30, 0, 0, 0, -1))
+        try:
+            os.utime(os.path.join(demo, rel), (ts, ts))
+        except OSError:
+            pass
     return demo
 
 
@@ -90,23 +116,45 @@ def main() -> int:
     )
     rename_page.apply_btn.setEnabled(True)
 
+    # ---- 预填时间归档预览
+    archive_page = window.pages[2]
+    archive_dest = os.path.join(tempfile.gettempdir(), "filekit_demo_archive")
+    if os.path.isdir(archive_dest):
+        shutil.rmtree(archive_dest)
+    archive_page.picker.set_path(demo)
+    archive_page.dest_picker.set_path(archive_dest)
+    archive_page._source = demo
+    archive_page._dest = archive_dest
+    archive_page._model.set_items(
+        archive.build_plan(records, archive_dest, archive_page.granularity.currentData()), demo
+    )
+    archive_page._update_stats()
+    archive_page.apply_btn.setEnabled(True)
+
     # ---- 预填重复文件
-    dupe_page = window.pages[2]
+    dupe_page = window.pages[3]
     dupe_page.picker.set_path(demo)
     groups = dupes.find_duplicates(demo, 1, ScanFilter())
     dupe_page._populate(groups)
     dupe_page.mark_extras()
 
     # ---- 预填空文件夹
-    maint_page = window.pages[3]
+    maint_page = window.pages[4]
     maint_page.picker.set_path(demo)
     empties = scanner.find_empty_dirs(demo)
     maint_page._fill(empties)
 
-    journal_page = window.pages[4]
+    journal_page = window.pages[5]
     journal_page.refresh()
 
-    shots = [(0, "01-scan"), (1, "02-rename"), (2, "03-duplicates"), (3, "04-empty-dirs"), (4, "05-journal")]
+    shots = [
+        (0, "01-scan"),
+        (1, "02-rename"),
+        (2, "03-archive"),
+        (3, "04-duplicates"),
+        (4, "05-empty-dirs"),
+        (5, "06-journal"),
+    ]
     state = {"i": 0}
 
     def save_current() -> None:

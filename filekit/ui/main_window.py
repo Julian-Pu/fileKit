@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, __version__
+from .pages.archive_page import ArchivePage
 from .pages.dupe_page import DupePage
 from .pages.journal_page import JournalPage
 from .pages.maint_page import MaintPage
@@ -78,7 +79,7 @@ class MainWindow(QMainWindow):
         self.nav = QListWidget()
         self.nav.setObjectName("Nav")
         self.nav.setFocusPolicy(Qt.NoFocus)
-        for name in ("扫描与筛选", "批量重命名", "重复文件", "空文件夹清理", "操作记录与设置"):
+        for name in ("扫描与筛选", "批量重命名", "时间归档", "重复文件", "空文件夹清理", "操作记录与设置"):
             item = QListWidgetItem(name)
             item.setSizeHint(item.sizeHint())
             self.nav.addItem(item)
@@ -100,6 +101,7 @@ class MainWindow(QMainWindow):
         self.pages = [
             ScanPage(self.tasks),
             RenamePage(self.tasks),
+            ArchivePage(self.tasks),
             DupePage(self.tasks),
             MaintPage(self.tasks),
             JournalPage(self.tasks),

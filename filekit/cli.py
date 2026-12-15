@@ -13,7 +13,7 @@ import time
 import unicodedata
 
 from . import __version__
-from .core import dupes, journal, ops, paths, rename, scan as scanner
+from .core import archive, dupes, journal, ops, paths, rename, scan as scanner
 from .core.models import ConflictPolicy, FileRecord, ScanFilter
 
 
@@ -247,6 +247,64 @@ def cmd_move(args) -> int:
     return 0 if not result.failed else 1
 
 
+def cmd_archive(args) -> int:
+    root = _require_dir(args.dir)
+    dest = os.path.abspath(args.dest)
+    if os.path.normcase(dest) == os.path.normcase(root):
+        raise SystemExit("[错误] 归档目标不能与来源目录相同")
+    filt = filter_from_args(args)
+    filt.include_dirs = False
+    records = scanner.scan(root, filt)
+    plan = archive.build_plan(records, dest, args.by)
+    info = archive.summarize_plan(plan)
+    print(f"来源：{root}")
+    print(f"目标：{dest}")
+    print(f"粒度：{archive.GRANULARITIES[args.by]}    方式：{'复制' if args.copy else '移动'}")
+    print(f"条件：{filt.describe()}")
+    print(
+        f"命中 {info['files']} 个文件，合计 {paths.human_size(info['total_size'])}，"
+        f"将归入 {info['folders']} 个文件夹（新建 {info['new_folders']} 个），年份 {info['year_span']}"
+    )
+
+    preview: list[str] = []
+    for year, count in info["by_year"]:
+        preview.append(f"  {year}\\  {count} 个")
+    shown = 0
+    for item in plan[: args.limit or 15]:
+        if item.same_place:
+            continue
+        preview.append(f"  {item.record.mtime_text}  {item.record.name}  →  {archive.folder_text(item.record.mtime, args.by)}")
+        shown += 1
+    if len(plan) > shown:
+        preview.append(f"  … 另有 {len(plan) - shown} 个文件")
+    for line in preview:
+        print(line)
+
+    if not args.apply:
+        _print_result(
+            type("R", (), {"summary": lambda s: "预演完成，未改动任何文件（确认无误后追加 --apply）", "failed": [], "error_text": lambda s: "", "done": 0})(),
+            True,
+        )
+        return 0
+
+    batch = journal.JournalBatch(kind="copy" if args.copy else "move", label=f"时间归档 {root} → {dest}")
+    result = archive.archive_items(
+        records,
+        dest,
+        args.by,
+        ConflictPolicy(args.policy),
+        mode="copy" if args.copy else "move",
+        cleanup_empty=args.cleanup_empty,
+        source_root=root,
+        journal=batch,
+        progress=_cli_progress,
+    )
+    if batch.entries:
+        batch.save()
+    _print_result(result, False)
+    return 0 if not result.failed else 1
+
+
 def cmd_dupes(args) -> int:
     root = _require_dir(args.dir)
     groups = dupes.find_duplicates(root, paths.parse_size(args.min_size) or 1, filter_from_args(args))
@@ -318,6 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  filekit rename D:\\照片 --remove-suffix \"(1)\" --apply\n"
             "  filekit delete D:\\临时 --ext tmp --apply\n"
             "  filekit move D:\\下载 --ext mp4 --dest E:\\视频 --apply\n"
+            "  filekit archive D:\\下载 --dest E:\\归档 --by year-month\n"
             "  filekit dupes D:\\照片 --min-size 1MB\n"
             "  filekit undo --list\n"
         ),
@@ -378,6 +437,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--policy", choices=[x.value for x in ConflictPolicy], default="autonumber")
     p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_move)
+
+    p = sub.add_parser("archive", help="按修改时间归档到 年 / 月 子文件夹")
+    p.add_argument("dir")
+    p.add_argument("--dest", required=True, help="归档到哪个根目录，例如 E:\\归档")
+    p.add_argument("--by", choices=list(archive.GRANULARITIES), default=archive.DEFAULT_GRANULARITY, help="归档粒度")
+    add_filter_args(p)
+    p.add_argument("--copy", action="store_true", help="改为复制而不是移动")
+    p.add_argument("--policy", choices=[x.value for x in ConflictPolicy], default="autonumber")
+    p.add_argument("--cleanup-empty", action="store_true", help="归档后清理已变空的源文件夹")
+    p.add_argument("--limit", type=int, default=0, help="预览显示条数")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_archive)
 
     p = sub.add_parser("dupes", help="查找重复文件")
     p.add_argument("dir")

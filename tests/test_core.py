@@ -11,7 +11,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from filekit.core import dupes, journal, ops, paths, rename, scan as scanner  # noqa: E402
+from filekit.core import archive, dupes, journal, ops, paths, rename, scan as scanner  # noqa: E402
 from filekit.core.models import ConflictPolicy, FileRecord, ScanFilter  # noqa: E402
 
 TMP_ROOT = tempfile.mkdtemp(prefix="filekit_test_")
@@ -255,6 +255,79 @@ def test_guards() -> None:
     print("✓ 危险操作防护")
 
 
+def test_archive() -> None:
+    root = os.path.join(TMP_ROOT, "archive_src")
+    if os.path.isdir(root):
+        shutil.rmtree(root)
+    os.makedirs(os.path.join(root, "sub"), exist_ok=True)
+    files = {"2021.txt": 10, "2023.txt": 20, "sub/2024.txt": 30}
+    for rel, size in files.items():
+        full = os.path.join(root, rel)
+        with open(full, "wb") as fp:
+            fp.write(b"x" * size)
+    # 造出跨年份的修改时间：2021-03-05 / 2023-11-20 / 2024-01-09
+    stamps = {
+        "2021.txt": time.mktime((2021, 3, 5, 10, 0, 0, 0, 0, -1)),
+        "2023.txt": time.mktime((2023, 11, 20, 10, 0, 0, 0, 0, -1)),
+        "sub/2024.txt": time.mktime((2024, 1, 9, 10, 0, 0, 0, 0, -1)),
+    }
+    for rel, ts in stamps.items():
+        os.utime(os.path.join(root, rel), (ts, ts))
+
+    assert archive.folder_parts(stamps["2023.txt"], "year") == ["2023"]
+    assert archive.folder_parts(stamps["2023.txt"], "year-month") == ["2023", "11"]
+    assert archive.folder_parts(stamps["2023.txt"], "year-month-day") == ["2023", "11", "20"]
+    assert archive.folder_text(stamps["2023.txt"], "year-month") == "2023\\11"
+
+    records = scanner.scan(root, ScanFilter(recursive=True))
+    dest = os.path.join(TMP_ROOT, "archive_dst")
+    plan = archive.build_plan(records, dest, "year-month")
+    assert len(plan) == 3, plan
+    info = archive.summarize_plan(plan)
+    assert info["files"] == 3
+    assert info["folders"] == 3
+    assert info["year_span"] == "2021 ~ 2024"
+
+    batch = journal.JournalBatch(kind="move", label="归档测试")
+    result = archive.archive_items(records, dest, "year-month", journal=batch)
+    assert result.done == 3, result.summary()
+    assert os.path.isfile(os.path.join(dest, "2021", "03", "2021.txt"))
+    assert os.path.isfile(os.path.join(dest, "2023", "11", "2023.txt"))
+    assert os.path.isfile(os.path.join(dest, "2024", "01", "2024.txt"))
+    assert not os.path.exists(os.path.join(root, "2021.txt"))
+    assert len(batch.entries) == 3
+
+    # 撤销后应回到原位
+    undo = journal.undo(batch)
+    assert undo.done == 3, undo.summary()
+    assert os.path.isfile(os.path.join(root, "2021.txt"))
+    assert os.path.isfile(os.path.join(root, "sub", "2024.txt"))
+
+    # 再归档一次：移动 + 清理已变空的源文件夹
+    batch2 = journal.JournalBatch(kind="move", label="归档+清理")
+    result = archive.archive_items(
+        records, dest, "year-month", cleanup_empty=True, source_root=root, journal=batch2
+    )
+    assert result.done == 3, result.summary()
+    assert "空文件夹" in result.summary(), result.summary()
+    assert not os.path.isdir(os.path.join(root, "sub")), "空掉的子目录应被清理"
+    assert os.path.isdir(root), "根目录不能删"
+
+    # 撤销后复原，再用复制模式验证原件保留
+    undo = journal.undo(batch2)
+    assert undo.done == 3, undo.summary()
+    result = archive.archive_items(records, dest, "year-month", mode="copy")
+    assert result.done == 3, result.summary()
+    assert os.path.isfile(os.path.join(root, "2021.txt")), "复制模式应保留原件"
+
+    same_record = FileRecord(os.path.join(dest, "2021", "03", "2021.txt"), 10, stamps["2021.txt"])
+    same = archive.build_plan([same_record], dest, "year-month")
+    assert same[0].same_place is True
+    result = archive.archive_items([same_record], dest, "year-month")
+    assert result.done == 0 and result.skipped
+    print("✓ 按修改时间归档（年/月/日、复制、撤销、清理空目录）")
+
+
 def main() -> int:
     tests = [
         test_paths,
@@ -264,6 +337,7 @@ def main() -> int:
         test_two_phase_swap,
         test_move_copy_delete,
         test_dupes,
+        test_archive,
         test_guards,
     ]
     failed = 0

@@ -96,8 +96,24 @@ def main() -> int:
     if plan_rows != 5:
         failures.append(f"预览行数应为 5，实际 {plan_rows}")
 
-    # 3) 重复文件
-    dupe_page = window.pages[2]
+    # 3) 时间归档预览
+    archive_page = window.pages[2]
+    archive_page.picker.set_path(demo)
+    archive_dest = os.path.join(tempfile.gettempdir(), "filekit_ui_archive")
+    if os.path.isdir(archive_dest):
+        shutil.rmtree(archive_dest)
+    archive_page.dest_picker.set_path(archive_dest)
+    if not run_action(app, window, archive_page.scan_btn.click):
+        failures.append("归档预览超时")
+    plan_rows = archive_page._model.rowCount()
+    print(f"归档预览：{plan_rows} 行，", archive_page.stats.text())
+    if plan_rows != 5:
+        failures.append(f"归档预览行数应为 5，实际 {plan_rows}")
+    if "文件夹" not in archive_page.stats.text():
+        failures.append("归档统计缺少文件夹信息")
+
+    # 4) 重复文件
+    dupe_page = window.pages[3]
     dupe_page.picker.set_path(demo)
     dupe_page.min_size.setText("1B")
     if not run_action(app, window, dupe_page.scan_btn.click):
@@ -109,8 +125,8 @@ def main() -> int:
     dupe_page.mark_extras()
     print("待清理勾选：", len(dupe_page.checked_paths()))
 
-    # 4) 空文件夹
-    maint_page = window.pages[3]
+    # 5) 空文件夹
+    maint_page = window.pages[4]
     maint_page.picker.set_path(demo)
     if not run_action(app, window, maint_page.scan_btn.click):
         failures.append("空目录扫描超时")
@@ -119,7 +135,7 @@ def main() -> int:
     if len(empties) != 2:
         failures.append(f"应有 2 个空文件夹，实际 {len(empties)}")
 
-    # 5) 通过界面真正执行重命名，再从操作记录页撤销
+    # 6) 通过界面真正执行重命名，再从操作记录页撤销
     QMessageBox.exec = lambda self: QMessageBox.StandardButton.Yes
     QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
     QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
@@ -132,7 +148,7 @@ def main() -> int:
     if "a(1).txt" not in renamed:
         failures.append("界面重命名未生效")
 
-    journal_page = window.pages[4]
+    journal_page = window.pages[5]
     journal_page.refresh()
     journal_page.records.setCurrentRow(0)
     app.processEvents()
@@ -145,10 +161,34 @@ def main() -> int:
     if "a.txt" not in restored or "a(1).txt" in restored:
         failures.append("撤销后文件名未恢复")
 
+    # 7) 通过界面真正执行时间归档，再从操作记录撤销回来
+    if not run_action(app, window, archive_page.scan_btn.click):
+        failures.append("归档重扫超时")
+    if not run_action(app, window, archive_page.apply_btn.click):
+        failures.append("执行归档超时")
+    archived = [os.path.join(d, f) for d, _, fs in os.walk(archive_dest) for f in fs]
+    years = {os.path.relpath(p, archive_dest).split(os.sep)[0] for p in archived}
+    print("归档后：", len(archived), "个文件，年份目录", sorted(years))
+    if len(archived) != 5:
+        failures.append(f"归档后应有 5 个文件，实际 {len(archived)}")
+    if not years or not all(y.isdigit() and len(y) == 4 for y in years):
+        failures.append(f"归档目录不是年份结构：{sorted(years)}")
+
+    journal_page.refresh()
+    journal_page.records.setCurrentRow(0)
+    app.processEvents()
+    if not run_action(app, window, journal_page.undo_btn.click):
+        failures.append("归档撤销超时")
+    restored_files = [f for _, _, fs in os.walk(demo) for f in fs]
+    print("归档撤销后文件数：", len(restored_files))
+    if len(restored_files) != 5:
+        failures.append(f"归档撤销后应恢复 5 个文件，实际 {len(restored_files)}")
+
     print("操作记录条数：", journal_page.records.count())
 
     window.close()
     shutil.rmtree(demo, ignore_errors=True)
+    shutil.rmtree(archive_dest, ignore_errors=True)
 
     if failures:
         print("\n✗ 冒烟测试失败：")
