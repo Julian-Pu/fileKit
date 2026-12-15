@@ -33,6 +33,7 @@
 | 清理 | 重复文件清理 | 大小分组 → 64KB 头部摘要 → 全文件 BLAKE2b，三级比对避免误判 |
 | 清理 | 空文件夹清理 | 自底向上判定，只删「完全没有文件」的目录，不会误删有内容的父目录 |
 | 归档 | 按修改时间归档 | 批量搬进 `2024`、`2024\07`、`2024\07\15` 三种粒度，移动或复制可选，可顺带清理空出来的源目录 |
+| 归档 | 目录树预演 | 执行前先看整棵目标目录树（每个目录多少个文件、多大、将新建还是已存在），确认分布无误再落盘 |
 | 通用 | 操作撤销 | 重命名 / 移动 / 复制可撤销，记录存于 `%APPDATA%\FileKit\journal` |
 | 通用 | 导出清单 | 扫描结果导出 CSV（UTF-8 BOM，Excel 直接打开） |
 | 通用 | 长路径支持 | 内部统一使用 `\\?\` 扩展路径，超过 260 字符的路径也能处理 |
@@ -52,6 +53,10 @@
 **时间归档**：按修改时间分桶，右侧「归档到」列直接告诉你每个文件会进哪个年份目录。
 
 ![时间归档](docs/screenshots/03-archive.png)
+
+**目录树预演**：执行前先看整棵树——每个目录多少个文件、多大、哪些是新建的，摊子铺得对不对一眼就知道。
+
+![目录树预演](docs/screenshots/07-archive-tree.png)
 
 **重复文件**：按组展开，默认每组保留一个，其余一键勾选为待清理。
 
@@ -116,8 +121,9 @@ python run.py            # 图形界面
 2. 「归档到」选一个根目录（不能与来源相同），页面会自动算出每个文件的归属；
 3. 选粒度：按年份 / 按年-月 / 按年-月-日；
 4. 选方式：移动（原件搬走）或复制（原件保留）；同名文件默认自动改名；
-5. 想顺手把腾空的源目录删掉，勾上「归档后清理空文件夹」；
-6. 勾选要处理的文件 → 「开始归档」。执行后可在「操作记录」页一键撤销。
+5. 表格右上角可以切到「目录树」，看整棵树的行数、体积和「将新建 / 已存在」标记；
+6. 想顺手把腾空的源目录删掉，勾上「归档后清理空文件夹」；
+7. 勾选要处理的文件 → 「开始归档」。执行后可在「操作记录」页一键撤销。
 
 ### 4. 重复文件
 
@@ -159,6 +165,9 @@ python run.py move D:\下载 --ext mp4 --dest E:\视频 --apply
 # 按修改时间归档到 E:\归档\2024\07
 python run.py archive D:\下载 --dest E:\归档 --by year-month
 
+# 先用目录树看清归档后的结构，再决定是否执行
+python run.py archive D:\下载 --dest E:\归档 --by year-month --tree
+
 # 归档并清理腾空的源目录（真正执行）
 python run.py archive D:\相机 --dest E:\归档 --by year --cleanup-empty --apply
 
@@ -180,7 +189,7 @@ python run.py undo --last
 | `delete` | 按条件删除（默认回收站） |
 | `move` | 按条件移动或复制（`--copy`） |
 | `dupes` | 重复文件检测，可选自动清理 |
-| `archive` | 按修改时间归档到 年 / 月 / 日 子目录 |
+| `archive` | 按修改时间归档到 年 / 月 / 日 子目录，`--tree` 看目录树预演 |
 | `empty` | 空文件夹清理 |
 | `undo` | 列出 / 执行撤销 |
 
@@ -256,7 +265,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Cli
 ```powershell
 git init -b main
 git add .
-git commit -m "feat: FileKit 1.0.0 文件批量管理工具"
+git commit -m "feat: FileKit 1.1.0 文件批量管理工具"
 
 # GitHub
 git remote add github https://github.com/Julian-Pu/fileKit.git
@@ -267,9 +276,9 @@ git remote add gitee https://gitee.com/zihengpu/file-kit.git
 git push -u gitee main
 
 # 打标签（只作为版本标记，不自动发 Release、不上传 exe）
-git tag v1.0.0
-git push github v1.0.0
-git push gitee v1.0.0
+git tag v1.1.0
+git push github v1.1.0
+git push gitee v1.1.0
 ```
 
 > 国内网络直连 `github.com:443` 常被阻断。可行做法是走 SSH 的 443 端口（`ssh.github.com:443`）+ 仓库部署密钥，具体配置见 [docs/部署与发版指南.md](docs/部署与发版指南.md) 第 8 节。

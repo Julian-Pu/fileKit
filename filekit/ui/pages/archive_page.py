@@ -7,12 +7,18 @@ import os
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
+    QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -273,15 +279,44 @@ class ArchivePage(QWidget):
         for btn in (self.all_btn, self.invert_btn, self.clear_btn):
             btn.setFixedHeight(30)
             toolbar.addWidget(btn)
+
+        toolbar.addSpacing(10)
+        self.list_btn = QPushButton("文件清单")
+        self.tree_btn = QPushButton("目录树")
+        self.view_group = QButtonGroup(self)
+        self.view_group.setExclusive(True)
+        for i, btn in enumerate((self.list_btn, self.tree_btn)):
+            btn.setCheckable(True)
+            btn.setObjectName("Segment")
+            btn.setFixedHeight(30)
+            self.view_group.addButton(btn, i)
+            toolbar.addWidget(btn)
+        self.list_btn.setChecked(True)
+
         toolbar.addStretch(1)
         self.target_btn = QPushButton("打开归档目录")
         self.target_btn.setObjectName("Link")
         toolbar.addWidget(self.target_btn)
         table_card.body.addLayout(toolbar)
 
+        self.view_stack = QStackedWidget()
         self.table = make_table(self._model, widths={2: 130, 3: 80, 4: 180, 5: 150})
         self.table.setColumnWidth(1, 240)
-        table_card.body.addWidget(self.table, 1)
+        self.view_stack.addWidget(self.table)
+
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(4)
+        self.tree.setHeaderLabels(["归档目录", "文件数", "大小", "状态"])
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setRootIsDecorated(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.setColumnWidth(1, 80)
+        self.tree.setColumnWidth(2, 96)
+        self.tree.setColumnWidth(3, 80)
+        self.view_stack.addWidget(self.tree)
+        table_card.body.addWidget(self.view_stack, 1)
 
         self.stats = QLabel("尚未扫描")
         self.stats.setObjectName("Stat")
@@ -299,8 +334,53 @@ class ArchivePage(QWidget):
         self.table.doubleClicked.connect(self._locate)
         self.picker.edit.returnPressed.connect(self.start_scan)
         self.granularity.currentIndexChanged.connect(self._on_granularity)
+        self.view_group.idClicked.connect(self._on_view_changed)
+        self.dest_picker.pathChanged.connect(self._on_dest_changed)
         self._model.dataChanged.connect(lambda *_: self._update_stats())
-        self._model.modelReset.connect(lambda *_: self._update_stats())
+        self._model.modelReset.connect(self._on_model_reset)
+
+    # ------------------------------------------------------------ 目录树预演
+    def _on_model_reset(self) -> None:
+        self._update_stats()
+        self._fill_tree()
+
+    def _on_view_changed(self, index: int) -> None:
+        self.view_stack.setCurrentIndex(index)
+
+    def _on_dest_changed(self, text: str) -> None:
+        """目标目录改了就重算计划：目录树的“已存在/将新建”依赖它。"""
+        self._dest = (text or "").strip().strip('"')
+        if self._model.items():
+            plan = archive.build_plan(
+                [i.record for i in self._model.items()], self._dest or "", self.granularity.currentData()
+            )
+            self._model.set_items(plan, self._source)
+        else:
+            self._fill_tree()
+
+    def _fill_tree(self) -> None:
+        self.tree.clear()
+        items = self._model.items()
+        dest = self.dest_picker.path() or self._dest
+        if not items or not dest:
+            return
+        root = archive.build_tree(items, dest, self.granularity.currentData())
+        self._add_tree_node(root, None, top=True)
+        self.tree.expandToDepth(1)
+
+    def _add_tree_node(self, node, parent, top: bool = False) -> None:
+        label = node.name if top else node.name + ("\\" if node.children else "")
+        state = "已存在" if node.exists else "将新建"
+        row = [label, str(node.files), paths.human_size(node.size), state]
+        item = QTreeWidgetItem(self.tree if parent is None else parent, row)
+        item.setToolTip(0, node.path)
+        item.setForeground(3, QColor("#8A90A2" if node.exists else "#2F6BFF"))
+        if top:
+            font = item.font(0)
+            font.setBold(True)
+            item.setFont(0, font)
+        for child in node.children:
+            self._add_tree_node(child, item)
 
     # ------------------------------------------------------------ 扫描
     def start_scan(self) -> None:

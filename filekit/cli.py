@@ -261,31 +261,45 @@ def cmd_archive(args) -> int:
     print(f"目标：{dest}")
     print(f"粒度：{archive.GRANULARITIES[args.by]}    方式：{'复制' if args.copy else '移动'}")
     print(f"条件：{filt.describe()}")
+    tree = archive.build_tree(plan, dest, args.by)
+    folders_total, folders_new = archive.count_nodes(tree)
     print(
         f"命中 {info['files']} 个文件，合计 {paths.human_size(info['total_size'])}，"
-        f"将归入 {info['folders']} 个文件夹（新建 {info['new_folders']} 个），年份 {info['year_span']}"
+        f"将归入 {folders_total} 个文件夹（新建 {folders_new} 个），年份 {info['year_span']}"
     )
 
-    preview: list[str] = []
-    for year, count in info["by_year"]:
-        preview.append(f"  {year}\\  {count} 个")
-    shown = 0
-    for item in plan[: args.limit or 15]:
-        if item.same_place:
-            continue
-        preview.append(f"  {item.record.mtime_text}  {item.record.name}  →  {archive.folder_text(item.record.mtime, args.by)}")
-        shown += 1
-    if len(plan) > shown:
-        preview.append(f"  … 另有 {len(plan) - shown} 个文件")
-    for line in preview:
-        print(line)
+    if args.tree:
+        print()
+        for line in archive.tree_lines(tree):
+            print(line)
+        if not args.apply:
+            print()
+            _print_result(
+                type("R", (), {"summary": lambda s: "预演完成，未改动任何文件（确认无误后追加 --apply）", "failed": [], "error_text": lambda s: "", "done": 0})(),
+                True,
+            )
+            return 0
+    else:
+        preview: list[str] = []
+        for year, count in info["by_year"]:
+            preview.append(f"  {year}\\  {count} 个")
+        shown = 0
+        for item in plan[: args.limit or 15]:
+            if item.same_place:
+                continue
+            preview.append(f"  {item.record.mtime_text}  {item.record.name}  →  {archive.folder_text(item.record.mtime, args.by)}")
+            shown += 1
+        if len(plan) > shown:
+            preview.append(f"  … 另有 {len(plan) - shown} 个文件")
+        for line in preview:
+            print(line)
 
-    if not args.apply:
-        _print_result(
-            type("R", (), {"summary": lambda s: "预演完成，未改动任何文件（确认无误后追加 --apply）", "failed": [], "error_text": lambda s: "", "done": 0})(),
-            True,
-        )
-        return 0
+        if not args.apply:
+            _print_result(
+                type("R", (), {"summary": lambda s: "预演完成，未改动任何文件（确认无误后追加 --apply）", "failed": [], "error_text": lambda s: "", "done": 0})(),
+                True,
+            )
+            return 0
 
     batch = journal.JournalBatch(kind="copy" if args.copy else "move", label=f"时间归档 {root} → {dest}")
     result = archive.archive_items(
@@ -446,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--copy", action="store_true", help="改为复制而不是移动")
     p.add_argument("--policy", choices=[x.value for x in ConflictPolicy], default="autonumber")
     p.add_argument("--cleanup-empty", action="store_true", help="归档后清理已变空的源文件夹")
+    p.add_argument("--tree", action="store_true", help="用目录树展示归档结构，而不是逐个文件")
     p.add_argument("--limit", type=int, default=0, help="预览显示条数")
     p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_archive)

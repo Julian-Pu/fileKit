@@ -331,7 +331,25 @@ def test_archive() -> None:
     assert same[0].same_place is True
     result = archive.archive_items([same_record], dest, "year-month")
     assert result.done == 0 and result.skipped
-    print("✓ 按修改时间归档（年/月/日、复制、撤销、清理空目录）")
+
+    # 目录树预演：结构、计数、是否新建、树形文本
+    tree = archive.build_tree(plan, dest, "year")
+    assert [c.name for c in tree.children] == ["2021", "2023", "2024"], [c.name for c in tree.children]
+    assert tree.files == 3
+    assert tree.exists is True, "目标根目录已被前面的用例创建过"
+    assert all(child.files == 1 for child in tree.children)
+    total, new = archive.count_nodes(tree)
+    assert (total, new) == (3, 0), (total, new)
+
+    fresh = archive.build_tree(plan, os.path.join(TMP_ROOT, "brand_new_dir"), "year-month")
+    assert fresh.exists is False
+    total2, new2 = archive.count_nodes(fresh)
+    assert total2 == 6 and new2 == 6, (total2, new2)
+
+    text = "\n".join(archive.tree_lines(fresh))
+    assert "2021" in text and "2024" in text
+    assert "├─" in text or "└─" in text
+    print("✓ 按修改时间归档（年/月/日、复制、撤销、清理空目录、目录树预演）")
 
 
 def main() -> int:

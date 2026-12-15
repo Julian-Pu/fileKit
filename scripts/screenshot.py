@@ -159,7 +159,10 @@ def main() -> int:
         (3, "04-duplicates"),
         (4, "05-empty-dirs"),
         (5, "06-journal"),
+        (2, "07-archive-tree"),
     ]
+    # 某些镜头需要先切换一下控件状态（例如归档页切到目录树视图）
+    prepare = {"07-archive-tree": lambda: archive_page.tree_btn.click()}
     state = {"i": 0}
 
     def save_current() -> None:
@@ -173,8 +176,10 @@ def main() -> int:
         next_shot()
 
     def next_shot() -> None:
-        index, _name = shots[state["i"]]
+        index, name = shots[state["i"]]
         window.nav.setCurrentRow(index)
+        if name in prepare:
+            prepare[name]()
         QTimer.singleShot(420, save_current)
 
     QTimer.singleShot(700, next_shot)

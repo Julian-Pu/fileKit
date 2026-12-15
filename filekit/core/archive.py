@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterable, Sequence
 
@@ -109,6 +109,99 @@ def summarize_plan(plan: Sequence[ArchiveItem]) -> dict:
         "year_span": f"{ordered_years[0]} ~ {ordered_years[-1]}" if len(ordered_years) > 1 else (ordered_years[0] if ordered_years else "-"),
         "by_year": [(y, years[y]) for y in ordered_years],
     }
+
+
+@dataclass
+class FolderNode:
+    """归档目录树的一个节点：目录名、含多少个文件、多大、是否已存在。"""
+
+    name: str
+    path: str
+    files: int = 0
+    size: int = 0
+    exists: bool = False
+    children: list["FolderNode"] = field(default_factory=list)
+
+    @property
+    def is_new(self) -> bool:
+        return not self.exists
+
+
+def build_tree(
+    plan: Sequence[ArchiveItem],
+    dest_root: str,
+    granularity: str = DEFAULT_GRANULARITY,
+) -> FolderNode:
+    """把归档计划折叠成目录树，用于执行前的结构预演。
+
+    根节点是归档根目录，只统计计划内的文件；``files`` / ``size`` 是含子目录的合计。
+    """
+    root_path = os.path.abspath(dest_root) if dest_root else ""
+    root = FolderNode(
+        name=paths.display_path(root_path),
+        path=root_path,
+        exists=bool(root_path) and os.path.isdir(paths.long_path(root_path)),
+    )
+    index: dict[str, FolderNode] = {}
+    for item in plan:
+        node = root
+        node.files += 1
+        node.size += item.record.size
+        current = root_path
+        for part in folder_parts(item.record.mtime, granularity):
+            current = os.path.join(current, part)
+            key = os.path.normcase(current)
+            child = index.get(key)
+            if child is None:
+                child = FolderNode(part, current, exists=os.path.isdir(paths.long_path(current)))
+                index[key] = child
+                node.children.append(child)
+            child.files += 1
+            child.size += item.record.size
+            node = child
+    _sort_tree(root)
+    return root
+
+
+def _sort_tree(node: FolderNode) -> None:
+    node.children.sort(key=lambda n: paths.natural_key(n.name))
+    for child in node.children:
+        _sort_tree(child)
+
+
+def count_nodes(root: FolderNode) -> tuple[int, int]:
+    """返回（目录总数, 需要新建的目录数），不含根目录。"""
+    total = new = 0
+    stack = list(root.children)
+    while stack:
+        node = stack.pop()
+        total += 1
+        if node.is_new:
+            new += 1
+        stack.extend(node.children)
+    return total, new
+
+
+def tree_lines(root: FolderNode, mark_new: bool = True) -> list[str]:
+    """把目录树渲染成命令行友好的文本行（用 ├─ / └─ 画层级）。"""
+    head = f"{root.name}  （{root.files} 个文件，{paths.human_size(root.size)}）"
+    if root.is_new:
+        head += "  [将新建]"
+    lines = [head]
+
+    def walk(node: FolderNode, prefix: str) -> None:
+        for i, child in enumerate(node.children):
+            last = i == len(node.children) - 1
+            branch = "└─ " if last else "├─ "
+            label = child.name + "\\" if child.children else child.name
+            text = f"{prefix}{branch}{label}  （{child.files} 个，{paths.human_size(child.size)}）"
+            if mark_new and child.is_new:
+                text += "  新建"
+            lines.append(text)
+            walk(child, prefix + ("   " if last else "│  "))
+
+    walk(root, "")
+    return lines
 
 
 def archive_items(

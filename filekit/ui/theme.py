@@ -44,6 +44,9 @@ QPushButton#Danger { color: #E5484D; border-color: #F0C7C8; }
 QPushButton#Danger:hover { background: #FFF3F3; border-color: #E5484D; color: #D93A3F; }
 QPushButton#Link { background: transparent; border: none; color: #2F6BFF; padding: 4px 6px; }
 QPushButton#Link:hover { text-decoration: underline; }
+QPushButton#Segment { background: #F5F7FB; border: 1px solid #E4E8F0; color: #5A6072; padding: 4px 12px; }
+QPushButton#Segment:hover { border-color: #B9CBFF; color: #2F6BFF; }
+QPushButton#Segment:checked { background: #E9F0FF; border-color: #C3D4FF; color: #2F6BFF; font-weight: 600; }
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background: #FFFFFF; border: 1px solid #D9DEE9; border-radius: 7px;

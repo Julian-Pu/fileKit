@@ -117,6 +117,17 @@ def main() -> int:
     if "文件夹" not in archive_page.stats.text():
         failures.append("归档统计缺少文件夹信息")
 
+    # 切到目录树视图，确认结构预演可用
+    archive_page.tree_btn.click()
+    app.processEvents()
+    top = archive_page.tree.topLevelItemCount()
+    years = archive_page.tree.topLevelItem(0).childCount() if top else 0
+    print(f"目录树：顶层 {top} 个节点，年份分支 {years} 个，", archive_page.tree.topLevelItem(0).text(3) if top else "")
+    if top != 1 or years != 1:
+        failures.append(f"目录树结构不对：顶层 {top}，年份 {years}")
+    archive_page.list_btn.click()
+    app.processEvents()
+
     # 4) 重复文件
     dupe_page = window.pages[3]
     dupe_page.picker.set_path(demo)
