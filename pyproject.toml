@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "filekit-win"
+description = "Windows 文件批量管理工具：扫描筛选、批量重命名、重复文件与空文件夹清理，支持撤销与长路径"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "FileKit" }]
+keywords = ["windows", "file-manager", "batch-rename", "duplicate-files", "pyside6"]
+classifiers = [
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: System :: Filesystems",
+]
+dependencies = [
+    "PySide6-Essentials>=6.6,<7",
+    "send2trash>=1.8.2",
+]
+dynamic = ["version"]
+
+[project.scripts]
+filekit = "filekit.cli:main"
+
+[project.gui-scripts]
+filekit-gui = "filekit.ui.app:main"
+
+[project.urls]
+Homepage = "https://github.com/your-name/filekit"
+Source = "https://gitee.com/your-name/filekit"
+
+[tool.setuptools.dynamic]
+version = { attr = "filekit.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["filekit*"]
+
+[tool.setuptools.package-data]
+filekit = ["py.typed"]

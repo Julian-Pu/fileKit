@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: 核心单元测试
+        run: python tests/test_core.py
+
+      - name: 生成图标
+        run: python scripts/make_icon.py
+
+      - name: 打包 exe
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed ^
+            --name FileKit --icon %GITHUB_WORKSPACE%\build\app.ico ^
+            run.py
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: FileKit-windows-x64
+          path: dist/FileKit.exe
+
+      - name: 附加到 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/FileKit.exe
+          generate_release_notes: true

@@ -1,0 +1,163 @@
+"""界面冒烟测试：真实启动窗口，跑一遍扫描 / 预览 / 查重 / 空目录（只读，不改文件）。
+
+用法：python scripts/ui_smoke_test.py
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+from filekit.ui.main_window import MainWindow  # noqa: E402
+from filekit.ui.theme import apply_theme  # noqa: E402
+
+
+def build_demo() -> str:
+    demo = os.path.join(tempfile.gettempdir(), "filekit_ui_smoke")
+    if os.path.isdir(demo):
+        shutil.rmtree(demo)
+    os.makedirs(os.path.join(demo, "子目录", "空目录"), exist_ok=True)
+    os.makedirs(os.path.join(demo, "全空"), exist_ok=True)
+    payloads = {
+        "a.txt": b"hello",
+        "b.jpg": b"x" * 100_000,
+        "c.mp4": b"y" * 300_000,
+        "子目录\\d.txt": b"world",
+        "子目录\\copy_a.txt": b"hello",
+    }
+    for rel, data in payloads.items():
+        with open(os.path.join(demo, rel), "wb") as fp:
+            fp.write(data)
+    return demo
+
+
+def run_action(app: QApplication, window: MainWindow, action, timeout: float = 90.0) -> bool:
+    """点击一个按钮并等待后台任务真正结束（靠信号，而不是忙等 busy 状态）。"""
+    state = {"done": False}
+
+    def on_done(*_args) -> None:
+        state["done"] = True
+
+    window.tasks.finished.connect(on_done)
+    window.tasks.failed.connect(on_done)
+    action()
+    deadline = time.time() + timeout
+    while not state["done"] and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+    window.tasks.finished.disconnect(on_done)
+    window.tasks.failed.disconnect(on_done)
+    return state["done"]
+
+
+def main() -> int:
+    demo = build_demo()
+    app = QApplication(sys.argv)
+    apply_theme(app)
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+
+    failures: list[str] = []
+
+    # 1) 扫描
+    scan_page = window.pages[0]
+    scan_page.picker.set_path(demo)
+    if not run_action(app, window, scan_page.scan_btn.click):
+        failures.append("扫描超时")
+    rows = scan_page._model.rowCount()
+    print(f"扫描结果：{rows} 行")
+    if rows != 5:
+        failures.append(f"扫描行数应为 5，实际 {rows}")
+
+    # 勾选两个再统计
+    scan_page._model.set_all_checked(True)
+    stats = scan_page.stats.text()
+    print("统计栏：", stats)
+    if "已勾选 5 项" not in stats:
+        failures.append("勾选统计不正确")
+
+    # 2) 重命名预览
+    rename_page = window.pages[1]
+    rename_page.picker.set_path(demo)
+    if not run_action(app, window, rename_page.preview_btn.click):
+        failures.append("重命名预览超时")
+    plan_rows = rename_page._preview_model.rowCount()
+    print(f"重命名预览：{plan_rows} 行，", rename_page.preview_stats.text())
+    if plan_rows != 5:
+        failures.append(f"预览行数应为 5，实际 {plan_rows}")
+
+    # 3) 重复文件
+    dupe_page = window.pages[2]
+    dupe_page.picker.set_path(demo)
+    dupe_page.min_size.setText("1B")
+    if not run_action(app, window, dupe_page.scan_btn.click):
+        failures.append("查重超时")
+    groups = dupe_page.tree.topLevelItemCount()
+    print(f"重复分组：{groups} 组")
+    if groups != 1:
+        failures.append(f"应有 1 组重复，实际 {groups}")
+    dupe_page.mark_extras()
+    print("待清理勾选：", len(dupe_page.checked_paths()))
+
+    # 4) 空文件夹
+    maint_page = window.pages[3]
+    maint_page.picker.set_path(demo)
+    if not run_action(app, window, maint_page.scan_btn.click):
+        failures.append("空目录扫描超时")
+    empties = [maint_page.list.item(i).text() for i in range(maint_page.list.count())]
+    print("空文件夹：", [os.path.basename(p) for p in empties])
+    if len(empties) != 2:
+        failures.append(f"应有 2 个空文件夹，实际 {len(empties)}")
+
+    # 5) 通过界面真正执行重命名，再从操作记录页撤销
+    QMessageBox.exec = lambda self: QMessageBox.StandardButton.Yes
+    QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
+    QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
+    QMessageBox.critical = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
+
+    if not run_action(app, window, rename_page.apply_btn.click):
+        failures.append("执行重命名超时")
+    renamed = sorted(os.listdir(demo))
+    print("重命名后：", renamed)
+    if "a(1).txt" not in renamed:
+        failures.append("界面重命名未生效")
+
+    journal_page = window.pages[4]
+    journal_page.refresh()
+    journal_page.records.setCurrentRow(0)
+    app.processEvents()
+    if not journal_page.undo_btn.isEnabled():
+        failures.append("撤销按钮未启用")
+    if not run_action(app, window, journal_page.undo_btn.click):
+        failures.append("撤销超时")
+    restored = sorted(os.listdir(demo))
+    print("撤销后：  ", restored)
+    if "a.txt" not in restored or "a(1).txt" in restored:
+        failures.append("撤销后文件名未恢复")
+
+    print("操作记录条数：", journal_page.records.count())
+
+    window.close()
+    shutil.rmtree(demo, ignore_errors=True)
+
+    if failures:
+        print("\n✗ 冒烟测试失败：")
+        for item in failures:
+            print("  -", item)
+        return 1
+    print("\n✓ 界面冒烟测试全部通过")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,133 @@
+"""生成界面截图（开发辅助脚本，同时用于 README 配图）。
+
+用法：python scripts/screenshot.py
+输出：docs/screenshots/*.png
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from filekit.core import dupes, rename, scan as scanner  # noqa: E402
+from filekit.core.models import FileRecord, ScanFilter  # noqa: E402
+from filekit.ui.main_window import MainWindow  # noqa: E402
+from filekit.ui.theme import apply_theme, make_app_icon  # noqa: E402
+
+OUT_DIR = os.path.join(ROOT, "docs", "screenshots")
+
+
+def build_demo() -> str:
+    """创建一份用于截图的示例目录。"""
+    demo = os.path.join(tempfile.gettempdir(), "filekit_demo_showcase")
+    if os.path.isdir(demo):
+        shutil.rmtree(demo)
+    for sub in ("2024 旅行", "待整理", "素材\\图标"):
+        os.makedirs(os.path.join(demo, sub), exist_ok=True)
+    files = {
+        "IMG_20240301_海边日落(1).jpg": 3_400_000,
+        "IMG_20240301_海边日落(2).jpg": 3_400_000,
+        "IMG_20240302_古镇清晨.jpg": 2_850_000,
+        "会议纪要.txt": 12_400,
+        "年度预算.xlsx": 486_000,
+        "宣传片.mp4": 78_600_000,
+        "产品手册.pdf": 6_200_000,
+        "2024 旅行\\IMG_20240410_雪山.jpg": 4_100_000,
+        "2024 旅行\\IMG_20240411_湖泊.jpg": 3_900_000,
+        "2024 旅行\\行程安排.docx": 92_000,
+        "待整理\\未命名文档.txt": 3_200,
+        "待整理\\未命名文档 - 副本.txt": 3_200,
+        "待整理\\安装包.exe": 52_000_000,
+        "素材\\图标\\logo.svg": 8_600,
+        "素材\\图标\\favicon.ico": 4_200,
+    }
+    for rel, size in files.items():
+        path = os.path.join(demo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fp:
+            fp.truncate(size)
+    return demo
+
+
+def main() -> int:
+    os.makedirs(OUT_DIR, exist_ok=True)
+    demo = build_demo()
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("文件处理工具")
+    app.setWindowIcon(make_app_icon())
+    apply_theme(app)
+
+    window = MainWindow()
+    window.resize(1240, 820)
+    window.show()
+
+    # ---- 预填扫描结果
+    records = scanner.scan(demo, ScanFilter())
+    records.sort(key=lambda r: -r.size)
+    scan_page = window.pages[0]
+    scan_page.picker.set_path(demo)
+    scan_page._model.set_root(demo)
+    scan_page._model.set_records(records)
+    scan_page._update_stats()
+
+    # ---- 预填重命名预览
+    rename_page = window.pages[1]
+    rename_page.picker.set_path(demo)
+    actions = rename.build_plan(records, [rename.AddSuffix("(1)")])
+    rename_page._preview_model.set_actions(actions)
+    ok = sum(1 for a in actions if a.status == "ok")
+    rename_page.preview_stats.setText(
+        f"匹配 {len(records)} 个文件 ｜ 将改名 {ok} ｜ 跳过 0 ｜ 冲突 0 ｜ 错误 0"
+    )
+    rename_page.apply_btn.setEnabled(True)
+
+    # ---- 预填重复文件
+    dupe_page = window.pages[2]
+    dupe_page.picker.set_path(demo)
+    groups = dupes.find_duplicates(demo, 1, ScanFilter())
+    dupe_page._populate(groups)
+    dupe_page.mark_extras()
+
+    # ---- 预填空文件夹
+    maint_page = window.pages[3]
+    maint_page.picker.set_path(demo)
+    empties = scanner.find_empty_dirs(demo)
+    maint_page._fill(empties)
+
+    journal_page = window.pages[4]
+    journal_page.refresh()
+
+    shots = [(0, "01-scan"), (1, "02-rename"), (2, "03-duplicates"), (3, "04-empty-dirs"), (4, "05-journal")]
+    state = {"i": 0}
+
+    def save_current() -> None:
+        index, name = shots[state["i"]]
+        window.grab().save(os.path.join(OUT_DIR, f"{name}.png"))
+        state["i"] += 1
+        if state["i"] >= len(shots):
+            print(f"截图已保存到：{OUT_DIR}")
+            app.quit()
+            return
+        next_shot()
+
+    def next_shot() -> None:
+        index, _name = shots[state["i"]]
+        window.nav.setCurrentRow(index)
+        QTimer.singleShot(420, save_current)
+
+    QTimer.singleShot(700, next_shot)
+    app.exec()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
