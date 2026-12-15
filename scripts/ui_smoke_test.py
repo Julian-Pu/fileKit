@@ -23,6 +23,10 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from filekit.ui.main_window import MainWindow  # noqa: E402
 from filekit.ui.theme import apply_theme  # noqa: E402
+from filekit.core import journal  # noqa: E402
+
+# 冒烟测试的批次别写进用户真实数据目录
+journal.set_journal_dir(os.path.join(tempfile.gettempdir(), "filekit_ui_smoke_journal"))
 
 
 def build_demo() -> str:
@@ -202,9 +206,37 @@ def main() -> int:
 
     print("操作记录条数：", journal_page.records.count())
 
+    # 4) 数据目录可改：标签要跟随配置，且必须有「更改…」入口
+    window.nav.setCurrentRow(5)
+    journal_page.refresh()
+    app.processEvents()
+    if os.path.normcase(journal_page.data_label.toolTip()) != os.path.normcase(journal.data_dir()):
+        failures.append(f"数据目录标签不正确：{journal_page.data_label.toolTip()}")
+    change_btns = [b for b in journal_page.findChildren(type(journal_page.undo_btn)) if b.text() == "更改…"]
+    if not change_btns:
+        failures.append("缺少更改数据目录的按钮")
+
+    # 5) 记录选中要有视觉变化（截图对比同一行像素）
+    records = journal_page.records
+    if records.count() > 0:
+        records.setCurrentRow(-1)
+        records.clearSelection()
+        app.processEvents()
+        probe = (160, 18)
+        idle = records.grab().toImage().pixelColor(*probe)
+        records.setCurrentRow(0)
+        app.processEvents()
+        selected = records.grab().toImage().pixelColor(*probe)
+        print("选中前后行背景：", idle.name(), "→", selected.name())
+        if idle == selected:
+            failures.append("操作记录选中后没有视觉变化")
+    else:
+        failures.append("没有操作记录，无法验证选中效果")
+
     window.close()
     shutil.rmtree(demo, ignore_errors=True)
     shutil.rmtree(archive_dest, ignore_errors=True)
+    shutil.rmtree(journal.journal_dir(), ignore_errors=True)
 
     if failures:
         print("\n✗ 冒烟测试失败：")

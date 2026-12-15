@@ -68,7 +68,12 @@ QTableView, QTreeWidget, QListWidget#Records {
     outline: none;
 }
 QTableView::item, QTreeWidget::item { padding: 3px 6px; border: none; }
-QListWidget#Records::item { padding: 6px 8px; border-radius: 6px; }
+QListWidget#Records::item { padding: 6px 8px; border-radius: 6px; border-left: 3px solid transparent; }
+QListWidget#Records::item:hover { background: #F2F5FC; }
+QListWidget#Records::item:selected {
+    background: #CFE0FD; color: #14357F; border-left: 3px solid #2F6BFF;
+}
+QListWidget#Records::item:selected:!active { background: #D9E6FD; color: #1B3C8C; border-left: 3px solid #6F93F0; }
 QTableView::item:selected, QTreeWidget::item:selected { background: #E9F0FF; color: #1F2430; }
 QHeaderView::section {
     background: #F7F8FC; border: none; border-bottom: 1px solid #EBEDF3;

@@ -6,7 +6,9 @@ import os
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -22,6 +24,17 @@ from ... import __version__
 from ...core import journal, paths
 from ...core.models import ConflictPolicy, OpResult
 from ..widgets import TaskRunner, card, combo_policy, hint_label, open_in_explorer, policy_combo, section_label, settings
+
+
+def _short_path(path: str, limit: int = 64) -> str:
+    """长路径折成「盘符\\…\\末两级」，避免把按钮挤出窗口；完整路径放 tooltip。"""
+    if len(path) <= limit:
+        return path
+    drive, rest = os.path.splitdrive(path)
+    parts = [p for p in rest.split(os.sep) if p]
+    if len(parts) < 3:
+        return path
+    return drive + os.sep + "…" + os.sep + os.sep.join(parts[-2:])
 
 
 class JournalPage(QWidget):
@@ -65,13 +78,19 @@ class JournalPage(QWidget):
         set_card.body.addLayout(row)
 
         data_row = QHBoxLayout()
+        data_row.setSpacing(8)
         data_row.addWidget(QLabel("数据目录"))
-        self.data_label = QLabel(journal.APP_DIR)
+        self.data_label = QLabel(_short_path(journal.data_dir()))
         self.data_label.setObjectName("Hint")
+        self.data_label.setToolTip(journal.data_dir())
         self.data_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         data_row.addWidget(self.data_label, 1)
+        change_btn = QPushButton("更改…")
+        change_btn.setToolTip("选择新的数据目录，并把现有操作记录一起迁移过去")
+        change_btn.clicked.connect(self._change_data_dir)
+        data_row.addWidget(change_btn)
         open_btn = QPushButton("打开数据目录")
-        open_btn.clicked.connect(lambda: open_in_explorer(journal.app_dir()))
+        open_btn.clicked.connect(lambda: open_in_explorer(journal.data_dir()))
         data_row.addWidget(open_btn)
         set_card.body.addLayout(data_row)
         outer.addWidget(set_card)
@@ -128,6 +147,67 @@ class JournalPage(QWidget):
     def _save_settings(self) -> None:
         settings().setValue("delete_to_recycle", self.recycle_radio.isChecked())
         settings().setValue("conflict_policy", combo_policy(self.policy).value)
+
+    def _change_data_dir(self) -> None:
+        if self.tasks.busy():
+            QMessageBox.information(self, "请稍候", "还有任务在执行，完成后再改数据目录。")
+            return
+        current = journal.data_dir()
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "选择新的数据目录",
+            current,
+            QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks,
+        )
+        if not chosen:
+            return
+        chosen = os.path.abspath(chosen)
+        if os.path.normcase(chosen) == os.path.normcase(current):
+            QMessageBox.information(self, "无需更改", "选择的就是当前数据目录。")
+            return
+
+        count = len(journal.list_batches(10_000))
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("更改数据目录")
+        box.setText(f"把数据目录改到\n{chosen} ？")
+        if count:
+            detail = f"现有 {count} 个操作记录文件会一起迁移过去，之后新记录也写到这里。"
+        else:
+            detail = "当前还没有操作记录，改完只会改变之后记录的存放位置。"
+        box.setInformativeText(detail + "\n目标目录里若有同名记录文件会跳过，不覆盖。")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        box.button(QMessageBox.Yes).setText("迁移并更改")
+        box.button(QMessageBox.Cancel).setText("取消")
+        if box.exec() != QMessageBox.Yes:
+            return
+
+        error = ""
+        report = None
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            report = journal.migrate_data(chosen)
+        except (OSError, ValueError) as exc:
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self.data_label.setText(_short_path(journal.data_dir()))
+        self.data_label.setToolTip(journal.data_dir())
+        self.refresh()
+        if report is None:
+            QMessageBox.critical(self, "更改失败", error or "无法写入数据目录配置。")
+            return
+        if report.ok:
+            QMessageBox.information(
+                self, "已更改数据目录", f"{report.summary()}。\n当前数据目录：{report.to_dir}"
+            )
+        else:
+            QMessageBox.warning(
+                self,
+                "数据目录已切换，部分文件未迁移",
+                f"{report.summary()}。\n\n{report.error_text()}\n\n未迁移的文件仍在：{report.from_dir}",
+            )
 
     def load_settings(self) -> None:
         recycle = settings().value("delete_to_recycle", True, bool)

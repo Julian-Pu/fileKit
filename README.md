@@ -35,6 +35,7 @@
 | 归档 | 按修改时间归档 | 批量搬进 `2024`、`2024\07`、`2024\07\15` 三种粒度，移动或复制可选，可顺带清理空出来的源目录 |
 | 归档 | 目录树预演 | 执行前先看整棵目标目录树（每个目录多少个文件、多大、将新建还是已存在），确认分布无误再落盘 |
 | 通用 | 操作撤销 | 重命名 / 移动 / 复制可撤销，记录存于 `%APPDATA%\FileKit\journal` |
+| 通用 | 数据目录可改 | 设置页「更改…」换到任意盘，已有记录自动迁移，指针存 `%APPDATA%\FileKit\config.json` |
 | 通用 | 导出清单 | 扫描结果导出 CSV（UTF-8 BOM，Excel 直接打开） |
 | 通用 | 长路径支持 | 内部统一使用 `\\?\` 扩展路径，超过 260 字符的路径也能处理 |
 | 通用 | 拖拽 / 双击定位 | 文件夹可拖进窗口，双击结果在资源管理器定位文件 |
@@ -135,8 +136,9 @@ python run.py            # 图形界面
 
 ### 6. 操作记录与设置
 
-- 查看最近 60 次操作，选中批次「撤销选中操作」；
+- 查看最近 60 次操作，选中批次「撤销选中操作」（选中行会高亮并带蓝色左侧标记，避免看错行）；
 - 设置默认删除方式（回收站 / 永久删除）与默认同名策略；
+- **数据目录可改**：「更改…」选个新目录，已有的操作记录会一起迁移过去，之后的新记录也写在新目录；目标目录已有同名记录文件时跳过不覆盖。指针存 `%APPDATA%\FileKit\config.json`，所以记录搬到 D 盘也不丢；
 - 「打开数据目录」可直接查看 `journal` 里的操作记录 JSON。
 
 ## 命令行
@@ -240,7 +242,7 @@ filekit/
 ## 开发与测试
 
 ```powershell
-# 核心引擎单元测试（9 组：路径/扫描/规则/方案/两阶段/移动删除/去重/归档/防护）
+# 核心引擎单元测试（10 组：路径/扫描/规则/方案/两阶段/移动删除/去重/归档/数据目录迁移/防护）
 python tests\test_core.py
 
 # 界面冒烟测试：真实启动窗口，跑扫描、预览、归档、查重、空目录，并验证界面重命名 / 归档 + 撤销
@@ -265,7 +267,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Cli
 ```powershell
 git init -b main
 git add .
-git commit -m "feat: FileKit 1.1.0 文件批量管理工具"
+git commit -m "feat: FileKit 1.2.0 文件批量管理工具"
 
 # GitHub
 git remote add github https://github.com/Julian-Pu/fileKit.git
@@ -276,9 +278,9 @@ git remote add gitee https://gitee.com/zihengpu/file-kit.git
 git push -u gitee main
 
 # 打标签（只作为版本标记，不自动发 Release、不上传 exe）
-git tag v1.1.0
-git push github v1.1.0
-git push gitee v1.1.0
+git tag v1.2.0
+git push github v1.2.0
+git push gitee v1.2.0
 ```
 
 > 国内网络直连 `github.com:443` 常被阻断。可行做法是走 SSH 的 443 端口（`ssh.github.com:443`）+ 仓库部署密钥，具体配置见 [docs/部署与发版指南.md](docs/部署与发版指南.md) 第 8 节。

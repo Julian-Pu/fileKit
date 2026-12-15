@@ -162,7 +162,10 @@ def main() -> int:
         (2, "07-archive-tree"),
     ]
     # 某些镜头需要先切换一下控件状态（例如归档页切到目录树视图）
-    prepare = {"07-archive-tree": lambda: archive_page.tree_btn.click()}
+    prepare = {
+        "06-journal": lambda: journal_page.records.setCurrentRow(0),
+        "07-archive-tree": lambda: archive_page.tree_btn.click(),
+    }
     state = {"i": 0}
 
     def save_current() -> None:

@@ -21,7 +21,7 @@ from filekit.core import archive, dupes, journal, ops, paths, rename, scan as sc
 from filekit.core.models import ConflictPolicy, FileRecord, ScanFilter  # noqa: E402
 
 TMP_ROOT = tempfile.mkdtemp(prefix="filekit_test_")
-journal.JOURNAL_DIR = os.path.join(TMP_ROOT, "_journal")
+journal.set_journal_dir(os.path.join(TMP_ROOT, "_journal"))
 
 
 def make_tree() -> str:
@@ -352,6 +352,64 @@ def test_archive() -> None:
     print("✓ 按修改时间归档（年/月/日、复制、撤销、清理空目录、目录树预演）")
 
 
+def test_data_dir_migration() -> None:
+    src = os.path.join(TMP_ROOT, "data_src")
+    dst = os.path.join(TMP_ROOT, "data_dst")
+    for d in (src, dst):
+        shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(os.path.join(src, "journal"), exist_ok=True)
+    journal.set_journal_dir(os.path.join(src, "journal"))
+    assert journal.data_dir() == os.path.abspath(src)
+
+    batch = journal.JournalBatch(kind="rename", label="迁移测试")
+    batch.add(os.path.join(TMP_ROOT, "x.txt"), os.path.join(TMP_ROOT, "x(1).txt"))
+    saved = batch.save()
+    assert os.path.isfile(saved)
+
+    # 目标目录预先放一个同名文件，应被跳过而不是覆盖
+    os.makedirs(os.path.join(dst, "journal"), exist_ok=True)
+    clash = os.path.join(dst, "journal", os.path.basename(saved))
+    with open(clash, "w", encoding="utf-8") as fp:
+        fp.write('{"kind": "delete"}')
+
+    report = journal.migrate_data(dst)
+    assert report.ok and report.moved == 0 and report.skipped == 1, report
+    with open(clash, encoding="utf-8") as fp:
+        assert "delete" in fp.read(), "同名文件必须保留原内容"
+
+    # 清掉同名文件再来一次，这次应该真的搬过去（上次被跳过的那条也一起搬）
+    os.remove(clash)
+    os.makedirs(os.path.join(src, "journal"), exist_ok=True)
+    batch2 = journal.JournalBatch(kind="move", label="迁移测试2")
+    batch2.add(os.path.join(TMP_ROOT, "y.txt"), os.path.join(dst, "y.txt"))
+    saved2 = batch2.save()
+    report = journal.migrate_data(dst)
+    assert report.ok and report.moved == 2, report
+    moved_names = set(os.listdir(os.path.join(dst, "journal")))
+    assert {os.path.basename(saved), os.path.basename(saved2)} <= moved_names
+    assert not os.path.isfile(saved2)
+    journal.set_journal_dir(os.path.join(dst, "journal"))
+    assert journal.data_dir() == os.path.abspath(dst)
+    ids = {b.id for b in journal.list_batches()}
+    assert ids == {batch.id, batch2.id}, ids
+    assert not os.path.isdir(os.path.join(src, "journal")), "空掉的旧记录目录应被清理"
+
+    # 同一个目录不算迁移
+    report = journal.migrate_data(dst)
+    assert report.ok and report.moved == 0 and report.skipped == 0
+
+    # 互相嵌套要拒绝
+    try:
+        journal.migrate_data(os.path.join(dst, "journal", "inner"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("嵌套目录应被拒绝")
+
+    journal.set_journal_dir(os.path.join(TMP_ROOT, "_journal"))
+    print("✓ 数据目录可修改并迁移记录")
+
+
 def main() -> int:
     tests = [
         test_paths,
@@ -362,6 +420,7 @@ def main() -> int:
         test_move_copy_delete,
         test_dupes,
         test_archive,
+        test_data_dir_migration,
         test_guards,
     ]
     failed = 0

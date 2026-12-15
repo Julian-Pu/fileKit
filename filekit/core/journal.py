@@ -1,6 +1,9 @@
 """操作日志与撤销。
 
-每次批量操作生成一个 JSON 批次文件，保存在 ``%APPDATA%/FileKit/journal``。
+每次批量操作生成一个 JSON 批次文件，保存在「数据目录/journal」下。
+数据目录默认 ``%APPDATA%/FileKit``，可以在界面里换到别的盘；换的时候已有记录会一起迁移。
+数据目录的指针写在固定的 ``%APPDATA%/FileKit/config.json``，所以记录搬走后程序仍找得到。
+
 重命名 / 移动 / 复制支持撤销；删除到回收站由系统回收站接管，无法通过本工具撤销。
 """
 
@@ -18,7 +21,10 @@ from . import paths
 from .models import OpResult
 
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "FileKit")
-JOURNAL_DIR = os.path.join(APP_DIR, "journal")
+CONFIG_PATH = os.path.join(APP_DIR, "config.json")
+
+# 测试用：直接把记录目录钉到临时目录，跳过配置文件
+_DIR_OVERRIDE: str | None = None
 
 KIND_LABELS = {
     "rename": "批量重命名",
@@ -32,8 +38,132 @@ UNDOABLE = {"rename", "move", "copy"}
 
 
 def app_dir() -> str:
+    """固定配置目录（存 config.json），不随数据目录变化。"""
     os.makedirs(paths.long_path(APP_DIR), exist_ok=True)
     return APP_DIR
+
+
+def _read_config() -> dict:
+    try:
+        with open(paths.long_path(CONFIG_PATH), "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_config(cfg: dict) -> None:
+    os.makedirs(paths.long_path(APP_DIR), exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(paths.long_path(tmp), "w", encoding="utf-8") as fp:
+        json.dump(cfg, fp, ensure_ascii=False, indent=1)
+    os.replace(paths.long_path(tmp), paths.long_path(CONFIG_PATH))
+
+
+def data_dir() -> str:
+    """数据目录：操作记录等文件的落脚点。"""
+    if _DIR_OVERRIDE:
+        return os.path.dirname(_DIR_OVERRIDE)
+    raw = str(_read_config().get("data_dir", "") or "")
+    return os.path.abspath(raw) if raw else APP_DIR
+
+
+def set_data_dir(directory: str) -> None:
+    """只改指针，不搬文件；要连数据一起搬请用 :func:`migrate_data`。"""
+    if _DIR_OVERRIDE:  # 测试模式：目录由 set_journal_dir 钉死，不去动真实配置
+        return
+    cfg = _read_config()
+    cfg["data_dir"] = os.path.abspath(directory)
+    _write_config(cfg)
+
+
+def journal_dir() -> str:
+    """批次 JSON 所在目录。"""
+    if _DIR_OVERRIDE:
+        return _DIR_OVERRIDE
+    return os.path.join(data_dir(), "journal")
+
+
+def set_journal_dir(path: str | None) -> None:
+    """把记录目录直接钉住（供测试使用，不写配置文件）。"""
+    global _DIR_OVERRIDE
+    _DIR_OVERRIDE = os.path.abspath(path) if path else None
+
+
+@dataclass
+class MigrationReport:
+    """数据目录迁移结果。"""
+
+    from_dir: str
+    to_dir: str
+    moved: int = 0
+    skipped: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.failed
+
+    def summary(self) -> str:
+        text = f"已迁移 {self.moved} 个记录文件"
+        if self.skipped:
+            text += f"，跳过 {self.skipped} 个（目标已有同名文件）"
+        if self.failed:
+            text += f"，失败 {len(self.failed)} 个"
+        return text
+
+    def error_text(self, limit: int = 5) -> str:
+        lines = [f"{paths.display_path(p)}：{reason}" for p, reason in self.failed[:limit]]
+        if len(self.failed) > limit:
+            lines.append(f"… 另有 {len(self.failed) - limit} 个失败")
+        return "\n".join(lines)
+
+
+def migrate_data(new_data_dir: str, progress=None) -> MigrationReport:
+    """把旧数据目录的操作记录搬到新目录，并把配置指向新目录。
+
+    同名冲突策略是「跳过」：新目录里已有同名批次文件时两边都保留，不覆盖。
+    """
+    old_data = os.path.abspath(data_dir())
+    new_data = os.path.abspath(new_data_dir)
+    report = MigrationReport(old_data, new_data)
+    if os.path.normcase(old_data) == os.path.normcase(new_data):
+        set_data_dir(new_data)
+        return report
+
+    old_journal = os.path.join(old_data, "journal")
+    new_journal = os.path.join(new_data, "journal")
+    low_old, low_new = os.path.normcase(old_journal), os.path.normcase(new_journal)
+    if low_old.startswith(low_new + os.sep) or low_new.startswith(low_old + os.sep):
+        raise ValueError("新数据目录不能和旧数据目录互相嵌套")
+
+    os.makedirs(paths.long_path(new_journal), exist_ok=True)
+    names: list[str] = []
+    if os.path.isdir(paths.long_path(old_journal)):
+        names = sorted(n for n in os.listdir(paths.long_path(old_journal)) if n.endswith(".json"))
+    total = len(names)
+    for idx, name in enumerate(names, 1):
+        if progress is not None:
+            progress(idx, total, f"迁移记录：{name}")
+        src = os.path.join(old_journal, name)
+        dst = os.path.join(new_journal, name)
+        try:
+            if os.path.exists(paths.long_path(dst)):
+                report.skipped += 1
+                continue
+            shutil.move(paths.long_path(src), paths.long_path(dst))
+            report.moved += 1
+        except (OSError, shutil.Error) as exc:
+            report.failed.append((src, str(exc)))
+
+    # 个别文件失败也照样切过去，避免记录一半在这边一半在那边；失败明细会展示给用户。
+    set_data_dir(new_data)
+    try:
+        if os.path.isdir(paths.long_path(old_journal)) and not os.listdir(paths.long_path(old_journal)):
+            os.rmdir(paths.long_path(old_journal))
+    except OSError:
+        pass
+    return report
 
 
 @dataclass
@@ -71,8 +201,9 @@ class JournalBatch:
         return paths.format_time(self.created, "%Y-%m-%d %H:%M:%S")
 
     def save(self) -> str:
-        os.makedirs(paths.long_path(JOURNAL_DIR), exist_ok=True)
-        path = os.path.join(JOURNAL_DIR, f"{self.id}.json")
+        folder = journal_dir()
+        os.makedirs(paths.long_path(folder), exist_ok=True)
+        path = os.path.join(folder, f"{self.id}.json")
         payload = {
             "id": self.id,
             "kind": self.kind,
@@ -91,7 +222,7 @@ class JournalBatch:
 
     @staticmethod
     def load(batch_id: str) -> "JournalBatch":
-        path = os.path.join(JOURNAL_DIR, f"{batch_id}.json")
+        path = os.path.join(journal_dir(), f"{batch_id}.json")
         with open(paths.long_path(path), "r", encoding="utf-8") as fp:
             data = json.load(fp)
         return JournalBatch(
@@ -105,10 +236,11 @@ class JournalBatch:
 
 def list_batches(limit: int = 50) -> list[JournalBatch]:
     """按时间倒序列出历史批次。"""
-    if not os.path.isdir(paths.long_path(JOURNAL_DIR)):
+    folder = journal_dir()
+    if not os.path.isdir(paths.long_path(folder)):
         return []
     batches: list[JournalBatch] = []
-    for name in os.listdir(paths.long_path(JOURNAL_DIR)):
+    for name in os.listdir(paths.long_path(folder)):
         if not name.endswith(".json"):
             continue
         batch_id = name[:-5]
@@ -122,11 +254,12 @@ def list_batches(limit: int = 50) -> list[JournalBatch]:
 
 def prune(keep: int = 300) -> None:
     """只保留最近 300 个批次文件。"""
-    if not os.path.isdir(paths.long_path(JOURNAL_DIR)):
+    folder = journal_dir()
+    if not os.path.isdir(paths.long_path(folder)):
         return
     files = [
-        os.path.join(JOURNAL_DIR, n)
-        for n in os.listdir(paths.long_path(JOURNAL_DIR))
+        os.path.join(folder, n)
+        for n in os.listdir(paths.long_path(folder))
         if n.endswith(".json")
     ]
     if len(files) <= keep:
