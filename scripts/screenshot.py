@@ -25,7 +25,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from filekit.core import archive, dupes, rename, scan as scanner  # noqa: E402
 from filekit.core.models import FileRecord, ScanFilter  # noqa: E402
 from filekit.ui.main_window import MainWindow  # noqa: E402
-from filekit.ui.theme import apply_theme, make_app_icon  # noqa: E402
+from filekit.ui.theme import ThemePrefs, apply_theme, make_app_icon, save_prefs  # noqa: E402
 from filekit.ui.widgets import FileTableModel  # noqa: E402
 
 OUT_DIR = os.path.join(ROOT, "docs", "screenshots")
@@ -96,7 +96,8 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("文件处理工具")
     app.setWindowIcon(make_app_icon())
-    apply_theme(app)
+    save_prefs(ThemePrefs())
+    apply_theme(app, ThemePrefs())
 
     window = MainWindow()
     window.resize(1240, 820)
@@ -116,10 +117,8 @@ def main() -> int:
     rename_page.picker.set_path(demo)
     actions = rename.build_plan(records, [rename.AddSuffix("(1)")])
     rename_page._preview_model.set_actions(actions)
-    ok = sum(1 for a in actions if a.status == "ok")
-    rename_page.preview_stats.setText(
-        f"匹配 {len(records)} 个文件 ｜ 将改名 {ok} ｜ 跳过 0 ｜ 冲突 0 ｜ 错误 0"
-    )
+    rename_page._preview_model.toggle_skip(1)  # 演示「点状态列切成跳过」
+    rename_page._refresh_preview_stats()
     rename_page.apply_btn.setEnabled(True)
 
     # ---- 预填时间归档预览
@@ -161,12 +160,21 @@ def main() -> int:
         (4, "05-empty-dirs"),
         (5, "06-journal"),
         (2, "07-archive-tree"),
+        (5, "08-theme-dark"),
     ]
+
+    def _dark_journal() -> None:
+        journal_page.night_radio.setChecked(True)
+        journal_page.skin_combo.setCurrentIndex(journal_page.skin_combo.findData("ocean"))
+        if journal_page.records.count() > 1:
+            journal_page.records.setCurrentRow(1)
+
     # 某些镜头需要先切换一下控件状态（例如归档页切到目录树视图）
     prepare = {
         "01-scan": lambda: scan_page.table.sortByColumn(FileTableModel.COL_SIZE, Qt.DescendingOrder),
         "06-journal": lambda: journal_page.records.setCurrentRow(0),
         "07-archive-tree": lambda: archive_page.tree_btn.click(),
+        "08-theme-dark": _dark_journal,
     }
     state = {"i": 0}
 
@@ -176,6 +184,7 @@ def main() -> int:
         state["i"] += 1
         if state["i"] >= len(shots):
             print(f"截图已保存到：{OUT_DIR}")
+            save_prefs(ThemePrefs())  # 截完图把外观恢复成日间默认，别把深色留在用户设置里
             app.quit()
             return
         next_shot()

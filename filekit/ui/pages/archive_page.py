@@ -28,6 +28,7 @@ from ...core import archive, paths
 from ...core import scan as scanner
 from ...core.journal import JournalBatch
 from ...core.models import ConflictPolicy, OpResult
+from .. import theme
 from ..widgets import (
     FilterPanel,
     PathPicker,
@@ -398,7 +399,8 @@ class ArchivePage(QWidget):
         row = [label, str(node.files), paths.human_size(node.size), state]
         item = QTreeWidgetItem(self.tree if parent is None else parent, row)
         item.setToolTip(0, node.path)
-        item.setForeground(3, QColor("#8A90A2" if node.exists else "#2F6BFF"))
+        palette = theme.current_palette()
+        item.setForeground(3, QColor(palette["muted"] if node.exists else palette["accent"]))
         if top:
             font = item.font(0)
             font.setBold(True)

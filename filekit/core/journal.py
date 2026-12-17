@@ -272,6 +272,25 @@ def prune(keep: int = 300) -> None:
             pass
 
 
+def clear_batches() -> tuple[int, list[tuple[str, str]]]:
+    """清空全部操作记录，返回 (删除数量, 失败明细)。记录里的文件本身不受影响。"""
+    folder = journal_dir()
+    if not os.path.isdir(paths.long_path(folder)):
+        return 0, []
+    removed = 0
+    failed: list[tuple[str, str]] = []
+    for name in os.listdir(paths.long_path(folder)):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            os.remove(paths.long_path(path))
+            removed += 1
+        except OSError as exc:
+            failed.append((path, str(exc)))
+    return removed, failed
+
+
 def undo(batch: JournalBatch, progress=None, cancel=None) -> OpResult:
     """撤销一个批次（逆序执行）。"""
     result = OpResult()

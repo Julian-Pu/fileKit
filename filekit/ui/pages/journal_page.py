@@ -5,9 +5,12 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QColorDialog,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -23,18 +26,8 @@ from PySide6.QtWidgets import (
 from ... import __version__
 from ...core import journal, paths
 from ...core.models import ConflictPolicy, OpResult
+from .. import theme
 from ..widgets import TaskRunner, card, combo_policy, hint_label, open_in_explorer, policy_combo, section_label, settings
-
-
-def _short_path(path: str, limit: int = 64) -> str:
-    """长路径折成「盘符\\…\\末两级」，避免把按钮挤出窗口；完整路径放 tooltip。"""
-    if len(path) <= limit:
-        return path
-    drive, rest = os.path.splitdrive(path)
-    parts = [p for p in rest.split(os.sep) if p]
-    if len(parts) < 3:
-        return path
-    return drive + os.sep + "…" + os.sep + os.sep.join(parts[-2:])
 
 
 class JournalPage(QWidget):
@@ -80,7 +73,7 @@ class JournalPage(QWidget):
         data_row = QHBoxLayout()
         data_row.setSpacing(8)
         data_row.addWidget(QLabel("数据目录"))
-        self.data_label = QLabel(_short_path(journal.data_dir()))
+        self.data_label = QLabel(paths.shorten_path(journal.data_dir()))
         self.data_label.setObjectName("Hint")
         self.data_label.setToolTip(journal.data_dir())
         self.data_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -95,6 +88,47 @@ class JournalPage(QWidget):
         set_card.body.addLayout(data_row)
         outer.addWidget(set_card)
 
+        # ---------------- 外观
+        app_card = card()
+        app_card.body.addWidget(section_label("外观"))
+        look_row = QHBoxLayout()
+        look_row.setSpacing(10)
+        look_row.addWidget(QLabel("主题"))
+        self.day_radio = QRadioButton("日间")
+        self.night_radio = QRadioButton("夜间")
+        mode_group = QButtonGroup(self)
+        mode_group.addButton(self.day_radio)
+        mode_group.addButton(self.night_radio)
+        look_row.addWidget(self.day_radio)
+        look_row.addWidget(self.night_radio)
+        look_row.addSpacing(20)
+        look_row.addWidget(QLabel("皮肤"))
+        self.skin_combo = QComboBox()
+        for skin_id, (name, _color) in theme.SKINS.items():
+            self.skin_combo.addItem(name, skin_id)
+        self.skin_combo.setMinimumWidth(110)
+        look_row.addWidget(self.skin_combo)
+        self.swatch = QLabel()
+        self.swatch.setFixedSize(18, 18)
+        self.swatch.setToolTip("当前主色")
+        look_row.addWidget(self.swatch)
+        self.accent_btn = QPushButton("主色…")
+        self.accent_btn.setToolTip("自定义主色（自动切到「自定义」皮肤）")
+        self.bg_btn = QPushButton("背景…")
+        self.bg_btn.setToolTip("自定义界面背景色（仅「自定义」皮肤可用）")
+        reset_theme_btn = QPushButton("恢复默认")
+        reset_theme_btn.setObjectName("Ghost")
+        reset_theme_btn.clicked.connect(self._reset_appearance)
+        for btn in (self.accent_btn, self.bg_btn, reset_theme_btn):
+            btn.setFixedHeight(30)
+            look_row.addWidget(btn)
+        look_row.addStretch(1)
+        app_card.body.addLayout(look_row)
+        app_card.body.addWidget(
+            hint_label("主题和皮肤改完立即生效，并自动记住；「自定义」皮肤可单独挑主色与背景色。")
+        )
+        outer.addWidget(app_card)
+
         # ---------------- 记录
         rec_card = card()
         head = QHBoxLayout()
@@ -105,10 +139,16 @@ class JournalPage(QWidget):
         refresh_btn = QPushButton("刷新")
         refresh_btn.setFixedHeight(30)
         refresh_btn.clicked.connect(self.refresh)
+        self.clear_btn = QPushButton("清除记录")
+        self.clear_btn.setObjectName("Danger")
+        self.clear_btn.setFixedHeight(30)
+        self.clear_btn.setToolTip("删除所有操作记录文件（只清记录，不动已处理的文件）")
+        self.clear_btn.setEnabled(False)
         self.undo_btn = QPushButton("撤销选中操作")
         self.undo_btn.setObjectName("Primary")
         self.undo_btn.setFixedHeight(30)
         self.undo_btn.setEnabled(False)
+        head.addWidget(self.clear_btn)
         head.addWidget(refresh_btn)
         head.addWidget(self.undo_btn)
         rec_card.body.addLayout(head)
@@ -132,6 +172,103 @@ class JournalPage(QWidget):
         outer.addWidget(about)
 
         self.undo_btn.clicked.connect(self._undo)
+        self.clear_btn.clicked.connect(self._clear_records)
+        self.day_radio.toggled.connect(self._on_appearance_changed)
+        self.skin_combo.currentIndexChanged.connect(self._on_appearance_changed)
+        self.accent_btn.clicked.connect(self._pick_accent)
+        self.bg_btn.clicked.connect(self._pick_bg)
+        self._loading_appearance = False
+        self._accent = "#2F6BFF"
+        self._bg = ""
+        self._load_appearance()
+
+    # ------------------------------------------------------------ 外观
+    def _load_appearance(self) -> None:
+        prefs = theme.load_prefs()
+        self._loading_appearance = True
+        try:
+            (self.night_radio if prefs.is_dark else self.day_radio).setChecked(True)
+            index = self.skin_combo.findData(prefs.skin)
+            self.skin_combo.setCurrentIndex(max(0, index))
+            self._accent = prefs.accent or theme.SKINS["default"][1]
+            self._bg = prefs.bg
+        finally:
+            self._loading_appearance = False
+        self._sync_appearance(prefs)
+
+    def _current_prefs(self) -> theme.ThemePrefs:
+        skin = self.skin_combo.currentData() or "default"
+        return theme.ThemePrefs(
+            mode="dark" if self.night_radio.isChecked() else "light",
+            skin=skin,
+            accent=self._accent,
+            bg=self._bg,
+        )
+
+    def _sync_appearance(self, prefs: theme.ThemePrefs) -> None:
+        custom = prefs.skin == "custom"
+        self.accent_btn.setEnabled(custom)
+        self.bg_btn.setEnabled(custom)
+        self.accent_btn.setToolTip(
+            "自定义主色" if custom else "先选「自定义」皮肤，才能单独挑主色"
+        )
+        self.bg_btn.setToolTip(
+            "自定义界面背景色" if custom else "先选「自定义」皮肤，才能单独挑背景色"
+        )
+        accent = prefs.resolved_accent()
+        ring = theme.mix(accent, "#FFFFFF", 0.55)
+        self.swatch.setStyleSheet(
+            f"background: {accent}; border: 1px solid {ring}; border-radius: 4px;"
+        )
+        self.swatch.setToolTip(f"当前主色 {accent}")
+
+    def _on_appearance_changed(self, *_args) -> None:
+        if self._loading_appearance:
+            return
+        prefs = self._current_prefs()
+        theme.save_prefs(prefs)
+        theme.apply_theme(QApplication.instance(), prefs)
+        self._sync_appearance(prefs)
+
+    def _pick_accent(self) -> None:
+        prefs = self._current_prefs()
+        chosen = QColorDialog.getColor(
+            QColor(prefs.resolved_accent()), self, "选择主色"
+        )
+        if not chosen.isValid():
+            return
+        self._accent = chosen.name().upper()
+        self._select_custom_skin()
+        self._on_appearance_changed()
+
+    def _pick_bg(self) -> None:
+        prefs = self._current_prefs()
+        current = prefs.bg if theme.is_hex_color(prefs.bg) else theme.build_palette(prefs)["root_bg"]
+        chosen = QColorDialog.getColor(QColor(current), self, "选择背景色")
+        if not chosen.isValid():
+            return
+        self._bg = chosen.name().upper()
+        self._select_custom_skin()
+        self._on_appearance_changed()
+
+    def _select_custom_skin(self) -> None:
+        index = self.skin_combo.findData("custom")
+        if index >= 0 and self.skin_combo.currentIndex() != index:
+            self._loading_appearance = True
+            self.skin_combo.setCurrentIndex(index)
+            self._loading_appearance = False
+
+    def _reset_appearance(self) -> None:
+        self._accent = "#2F6BFF"
+        self._bg = ""
+        self._loading_appearance = True
+        try:
+            self.day_radio.setChecked(True)
+            index = self.skin_combo.findData("default")
+            self.skin_combo.setCurrentIndex(max(0, index))
+        finally:
+            self._loading_appearance = False
+        self._on_appearance_changed()
         self.recycle_radio.toggled.connect(self._save_settings)
         self.policy.currentIndexChanged.connect(self._save_settings)
 
@@ -192,7 +329,7 @@ class JournalPage(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
 
-        self.data_label.setText(_short_path(journal.data_dir()))
+        self.data_label.setText(paths.shorten_path(journal.data_dir()))
         self.data_label.setToolTip(journal.data_dir())
         self.refresh()
         if report is None:
@@ -233,7 +370,37 @@ class JournalPage(QWidget):
             item.setToolTip(f"{batch.kind_label}\n{batch.label}\n批次：{batch.id}")
             self.records.addItem(item)
         self.rec_stats.setText(f"共 {len(batches)} 条记录" if batches else "暂无记录")
+        self.clear_btn.setEnabled(bool(batches) and not self.tasks.busy())
         self._update_undo_state()
+
+    def _clear_records(self) -> None:
+        total = len(journal.list_batches(10_000))
+        if not total:
+            QMessageBox.information(self, "没有记录", "当前没有可清除的操作记录。")
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("清除操作记录")
+        box.setText(f"清除全部 {total} 条操作记录？")
+        box.setInformativeText(
+            "只会删除记录文件，已经重命名、移动、复制过的文件保持不变。\n"
+            "清除后这些操作将无法再撤销，且不可恢复。"
+        )
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.button(QMessageBox.Yes).setText("确认清除")
+        box.button(QMessageBox.Cancel).setText("取消")
+        if box.exec() != QMessageBox.Yes:
+            return
+        removed, failed = journal.clear_batches()
+        self.refresh()
+        if failed:
+            detail = "\n".join(f"{paths.display_path(p)}：{r}" for p, r in failed[:5])
+            QMessageBox.warning(
+                self, "部分记录未能删除", f"已删除 {removed} 条，{len(failed)} 条删除失败：\n\n{detail}"
+            )
+        else:
+            QMessageBox.information(self, "已清除", f"已删除 {removed} 条操作记录。")
 
     def _selected_batch_id(self) -> str:
         item = self.records.currentItem()

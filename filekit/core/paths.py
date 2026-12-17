@@ -35,6 +35,17 @@ def display_path(path: str) -> str:
     return path
 
 
+def shorten_path(path: str, limit: int = 64) -> str:
+    """长路径折成「盘符\\…\\末两级」，避免撑破界面；完整路径放 tooltip。"""
+    if not path or len(path) <= limit:
+        return path
+    drive, rest = os.path.splitdrive(path)
+    parts = [p for p in rest.split(os.sep) if p]
+    if len(parts) < 3:
+        return path
+    return drive + os.sep + "…" + os.sep + os.sep.join(parts[-2:])
+
+
 def is_symlink_or_reparse(st: os.stat_result | None) -> bool:
     """判断是否为符号链接 / 目录联接（递归时需要跳过，避免环路）。"""
     if st is None:

@@ -12,6 +12,7 @@ from PySide6.QtCore import (
     QFileInfo,
     QModelIndex,
     QObject,
+    QPointF,
     QRect,
     QSettings,
     Qt,
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
 
 from ..core import paths
 from ..core.models import ConflictPolicy, FileRecord, ScanFilter
+from . import theme
 
 SETTINGS_ORG = "FileKit"
 SETTINGS_APP = "文件处理工具"
@@ -89,17 +91,45 @@ class SortStateMixin:
         return font
 
 
-def open_in_explorer(path: str, select: bool = False) -> None:
-    """在资源管理器中打开目录（或定位到文件）。"""
-    path = os.path.abspath(path)
+def open_folder(path: str) -> bool:
+    """用 ShellExecute 精确打开一个目录，成功返回 True。
+
+    不走 ``explorer 路径`` 的命令行形式：explorer 会把未加引号路径里的逗号当成参数分隔符，
+    例如 ``D:\\视频,2024`` 会被拆开，最终落到「文档」目录——这正是空文件夹页“打开的不是这个目录”的原因。
+    """
+    path = os.path.abspath(path or "")
+    if not path or not os.path.isdir(paths.long_path(path)):
+        return False
+    starter = getattr(os, "startfile", None)
+    if starter is None:  # 非 Windows 兜底
+        try:
+            subprocess.Popen(["explorer", path])
+            return True
+        except OSError:
+            return False
     try:
-        if select and os.path.exists(paths.long_path(path)):
-            subprocess.Popen(["explorer", "/select,", path])
-        else:
-            folder = path if os.path.isdir(paths.long_path(path)) else os.path.dirname(path)
-            subprocess.Popen(["explorer", folder])
+        starter(path)
     except OSError:
-        pass
+        return False
+    return True
+
+
+def open_in_explorer(path: str, select: bool = False) -> bool:
+    """在资源管理器中打开目录（或定位到文件）。返回是否真的发出了打开动作。"""
+    path = os.path.abspath(path or "")
+    if not path:
+        return False
+    exists = os.path.exists(paths.long_path(path))
+    if select and exists:
+        try:
+            # 自己拼引号，避免路径里的逗号被 explorer 当成参数分隔
+            subprocess.Popen(f'explorer /select,"{path}"')
+        except OSError:
+            return False
+        return True
+    if os.path.isdir(paths.long_path(path)):
+        return open_folder(path)
+    return open_folder(os.path.dirname(path))
 
 
 # ---------------------------------------------------------------- 目录选择
@@ -365,10 +395,76 @@ def make_table(model, stretch_column: int = 1, widths: dict[int, int] | None = N
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
     table.setColumnWidth(0, 30)
+    if getattr(model, "COL_CHECK", None) == 0:
+        table.setItemDelegateForColumn(0, CheckBoxDelegate(table))
     table.setColumnWidth(model.COL_NAME if hasattr(model, "COL_NAME") else 1, 240)
     for col, width in (widths or {}).items():
         table.setColumnWidth(col, width)
     return table
+
+
+class CheckBoxDelegate(QStyledItemDelegate):
+    """自己画勾选框：原生指示器在深色主题下会画成一块死白方块，跟不上主题。"""
+
+    BOX = 15
+
+    @classmethod
+    def box_rect(cls, cell: QRect) -> QRect:
+        return QRect(
+            cell.center().x() - cls.BOX // 2,
+            cell.center().y() - cls.BOX // 2,
+            cls.BOX,
+            cls.BOX,
+        )
+
+    def paint(self, painter, option, index) -> None:  # noqa: D102
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        opt.features &= ~QStyleOptionViewItem.HasCheckIndicator
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+
+        checked = index.data(Qt.CheckStateRole) == Qt.Checked
+        palette = theme.current_palette()
+        box = self.box_rect(opt.rect)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        if checked:
+            painter.setPen(QPen(QColor(palette["accent"]), 1))
+            painter.setBrush(QColor(palette["accent"]))
+        else:
+            painter.setPen(QPen(QColor(palette["field_border"]), 1))
+            painter.setBrush(QColor(palette["field_bg"]))
+        painter.drawRoundedRect(box, 3.5, 3.5)
+        if checked:
+            pen = QPen(QColor(palette["accent_text"]), 1.8)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            left = box.left() + 3.5
+            mid_x = box.left() + 6.5
+            right = box.right() - 3.0
+            mid_y = box.center().y() + 0.5
+            painter.drawLine(
+                QPointF(left, mid_y), QPointF(mid_x, box.bottom() - 4.0)
+            )
+            painter.drawLine(
+                QPointF(mid_x, box.bottom() - 4.0), QPointF(right, box.top() + 4.5)
+            )
+        painter.restore()
+
+    def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
+        if event.type() == QEvent.MouseButtonRelease and option.rect.contains(event.pos()):
+            state = index.data(Qt.CheckStateRole)
+            model.setData(
+                index,
+                Qt.Unchecked if state == Qt.Checked else Qt.Checked,
+                Qt.CheckStateRole,
+            )
+            return True
+        return False
 
 
 class LocateButtonDelegate(QStyledItemDelegate):
@@ -399,19 +495,20 @@ class LocateButtonDelegate(QStyledItemDelegate):
 
         chip = self.chip_rect(opt.rect)
         text_rect = QRect(opt.rect.left() + 6, opt.rect.top(), max(0, chip.left() - opt.rect.left() - 12), opt.rect.height())
+        palette = theme.current_palette()
         painter.save()
-        painter.setPen(QColor("#7A8093"))
+        painter.setPen(QColor(palette["muted"]))
         elided = painter.fontMetrics().elidedText(text, Qt.ElideMiddle, text_rect.width())
         painter.drawText(text_rect, int(Qt.AlignLeft | Qt.AlignVCenter), elided)
 
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setPen(QPen(QColor("#CBD8F6"), 1))
-        painter.setBrush(QColor("#F3F7FF"))
+        painter.setPen(QPen(QColor(palette["accent_border"]), 1))
+        painter.setBrush(QColor(palette["accent_soft"]))
         painter.drawRoundedRect(chip, 9, 9)
         font = painter.font()
         font.setPointSizeF(max(8.0, font.pointSizeF() - 1.0))
         painter.setFont(font)
-        painter.setPen(QColor("#2F6BFF"))
+        painter.setPen(QColor(palette["accent"]))
         painter.drawText(chip, int(Qt.AlignCenter), self.CHIP_TEXT)
         painter.restore()
 

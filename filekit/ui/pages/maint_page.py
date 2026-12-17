@@ -21,7 +21,15 @@ from ...core import ops, paths
 from ...core import scan as scanner
 from ...core.journal import JournalBatch
 from ...core.models import OpResult
-from ..widgets import PathPicker, TaskRunner, card, hint_label, open_in_explorer, section_label, settings
+from ..widgets import (
+    PathPicker,
+    TaskRunner,
+    card,
+    hint_label,
+    open_folder,
+    section_label,
+    settings,
+)
 
 
 class MaintPage(QWidget):
@@ -69,9 +77,14 @@ class MaintPage(QWidget):
         toolbar.setSpacing(8)
         self.select_all_btn = QPushButton("全选")
         self.clear_btn = QPushButton("清空勾选")
+        self.open_btn = QPushButton("打开所选")
+        self.open_btn.setObjectName("Link")
+        self.open_btn.setToolTip("在资源管理器里打开当前选中的空文件夹（双击某一行效果相同）")
+        self.open_btn.setEnabled(False)
         for btn in (self.select_all_btn, self.clear_btn):
             btn.setFixedHeight(30)
             toolbar.addWidget(btn)
+        toolbar.addWidget(self.open_btn)
         toolbar.addStretch(1)
         self.recycle_btn = QPushButton("删除到回收站")
         self.recycle_btn.setObjectName("Danger")
@@ -87,6 +100,7 @@ class MaintPage(QWidget):
         self.list.setObjectName("Records")
         self.list.setAlternatingRowColors(True)
         self.list.setUniformItemSizes(True)
+        self.list.setToolTip("双击一行可在资源管理器里打开该空文件夹")
         list_card.body.addWidget(self.list, 1)
 
         self.stats = QLabel("尚未查找")
@@ -101,7 +115,31 @@ class MaintPage(QWidget):
         self.recycle_btn.clicked.connect(lambda: self._delete(True))
         self.purge_btn.clicked.connect(lambda: self._delete(False))
         self.list.itemChanged.connect(lambda *_: self._update_stats())
-        self.list.itemDoubleClicked.connect(lambda item: open_in_explorer(item.data(Qt.UserRole) or ""))
+        self.list.itemSelectionChanged.connect(self._update_stats)
+        self.list.itemDoubleClicked.connect(self._open_item)
+        self.open_btn.clicked.connect(self._open_selected)
+
+    # ------------------------------------------------------------ 打开位置
+    def _open_item(self, item: QListWidgetItem) -> None:
+        self._open_path(item.data(Qt.UserRole) or "")
+
+    def _open_selected(self) -> None:
+        item = self.list.currentItem()
+        if item is None:
+            QMessageBox.information(self, "提示", "请先在列表里选中一个空文件夹。")
+            return
+        self._open_path(item.data(Qt.UserRole) or "")
+
+    def _open_path(self, folder: str) -> None:
+        """精确打开这一个目录；找不到时明确告知，而不是悄悄打开上级目录。"""
+        if not folder:
+            return
+        if not open_folder(folder):
+            QMessageBox.information(
+                self,
+                "文件夹已不存在",
+                f"打不开这个文件夹，可能已被删除或移动：\n{folder}\n\n可以重新点「查找空文件夹」刷新列表。",
+            )
 
     # ------------------------------------------------------------ 查找
     def start_scan(self) -> None:
@@ -236,9 +274,17 @@ class MaintPage(QWidget):
     def _update_stats(self) -> None:
         total = self.list.count()
         checked = len(self.checked())
+        current = self.list.currentItem()
+        self.open_btn.setEnabled(current is not None)
         if total == 0:
             self.stats.setText("尚未发现空文件夹" if not self._pending else "正在查找…")
-        elif checked:
-            self.stats.setText(f"共 {total} 个空文件夹 ｜ 已勾选 {checked} 个")
+            return
+        text = f"共 {total} 个空文件夹"
+        text += f" ｜ 已勾选 {checked} 个" if checked else " ｜ 勾选后即可删除"
+        if current is not None:
+            full = current.data(Qt.UserRole) or ""
+            text += f" ｜ 选中：{paths.shorten_path(full)}"
+            self.stats.setToolTip(full)
         else:
-            self.stats.setText(f"共 {total} 个空文件夹 ｜ 勾选后即可删除")
+            self.stats.setToolTip("")
+        self.stats.setText(text)

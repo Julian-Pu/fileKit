@@ -28,6 +28,7 @@ from ...core import paths, rename
 from ...core import scan as scanner
 from ...core.journal import JournalBatch
 from ...core.models import ConflictPolicy, OpResult
+from .. import theme
 from ..widgets import (
     FilterPanel,
     PathPicker,
@@ -236,11 +237,17 @@ class RuleRow(QFrame):
 
 
 class PreviewModel(QAbstractTableModel):
+    """重命名预览：双击「新名称」可手改，点「状态」可在将改名/跳过之间切换。"""
+
     HEADERS = ("原名", "新名称", "状态")
+    STATUS_TEXT = {"ok": "将改名", "skip": "跳过", "conflict": "名称冲突", "error": "错误"}
+
+    edited = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._actions: list[rename.RenameAction] = []
+        self.policy = ConflictPolicy.AUTONUMBER
 
     def set_actions(self, actions: list[rename.RenameAction]) -> None:
         self.beginResetModel()
@@ -249,6 +256,12 @@ class PreviewModel(QAbstractTableModel):
 
     def actions(self) -> list[rename.RenameAction]:
         return self._actions
+
+    def counts(self) -> dict[str, int]:
+        result = {"ok": 0, "skip": 0, "conflict": 0, "error": 0}
+        for action in self._actions:
+            result[action.status] = result.get(action.status, 0) + 1
+        return result
 
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self._actions)
@@ -261,29 +274,136 @@ class PreviewModel(QAbstractTableModel):
             return self.HEADERS[section]
         return None
 
+    def flags(self, index):
+        base = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        if index.isValid() and index.column() == 1:
+            base |= Qt.ItemIsEditable
+        return base
+
     def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid():
+        if not index.isValid() or index.row() >= len(self._actions):
             return None
         action = self._actions[index.row()]
-        if role == Qt.DisplayRole:
+        if role in (Qt.DisplayRole, Qt.EditRole):
             if index.column() == 0:
                 return action.old_name
             if index.column() == 1:
                 return action.new_name
-            return {
-                "ok": "将改名",
-                "skip": "跳过",
-                "conflict": "名称冲突",
-                "error": "错误",
-            }.get(action.status, action.status)
+            return self.STATUS_TEXT.get(action.status, action.status)
         if role == Qt.ToolTipRole:
+            if index.column() == 2:
+                hint = "点一下这一格可切换「将改名 / 跳过」"
+                return f"{action.note or '点击切换'}\n{hint}"
+            if index.column() == 1:
+                return "双击可直接输入想要的新文件名（含扩展名）"
             return f"{action.src}\n{action.note or '→ ' + action.dst}"
         if role == Qt.ForegroundRole:
+            palette = theme.current_palette()
             if index.column() == 2:
-                return QColor({"ok": "#2F6BFF", "skip": "#8A90A2", "conflict": "#E08A00", "error": "#E5484D"}.get(action.status, "#2B2F3A"))
+                colors = {
+                    "ok": palette["accent"],
+                    "skip": palette["muted"],
+                    "conflict": "#E08A00",
+                    "error": palette["danger"],
+                }
+                return QColor(colors.get(action.status, palette["text"]))
             if index.column() == 1 and action.status != "ok":
-                return QColor("#A0A6B5")
+                return QColor(palette["muted"])
         return None
+
+    # -------------------------------------------------- 编辑与跳过
+    def setData(self, index, value, role=Qt.EditRole) -> bool:  # noqa: N802
+        if role != Qt.EditRole or not index.isValid() or index.column() != 1:
+            return False
+        row = index.row()
+        if row >= len(self._actions):
+            return False
+        self.rename_row(row, str(value))
+        return True
+
+    def toggle_skip(self, row: int) -> None:
+        """点状态列：将改名 → 跳过；跳过 → 按当前新名称重新校验。"""
+        if not 0 <= row < len(self._actions):
+            return
+        action = self._actions[row]
+        if action.status == "skip":
+            self._validate(row, action.new_name)
+        else:
+            action.status = "skip"
+            action.note = "手动跳过"
+            self._touch_row(row)
+        self.edited.emit()
+
+    def rename_row(self, row: int, new_name: str) -> None:
+        if not 0 <= row < len(self._actions):
+            return
+        self._validate(row, new_name)
+        self.edited.emit()
+
+    # -------------------------------------------------- 校验
+    def _touch_row(self, row: int) -> None:
+        self.dataChanged.emit(self.index(row, 0), self.index(row, 2))
+
+    def _mark(self, action: rename.RenameAction, status: str, note: str) -> None:
+        action.status = status
+        action.note = note
+
+    def _validate(self, row: int, new_name: str) -> None:
+        action = self._actions[row]
+        name = (new_name or "").strip()
+        if not name or name in (".", ".."):
+            self._mark(action, "error", "新名称为空")
+            self._touch_row(row)
+            return
+        if any(ch in name for ch in '<>:"/\\|?*') or len(name) > rename.MAX_NAME_LEN:
+            self._mark(action, "error", "新名称含非法字符或过长")
+            self._touch_row(row)
+            return
+        if name == action.old_name:
+            self._mark(action, "skip", "名称未变化")
+            self._touch_row(row)
+            return
+
+        folder = os.path.dirname(action.src)
+        dst = os.path.join(folder, name)
+        key = os.path.normcase(os.path.abspath(dst))
+        sources = {os.path.normcase(os.path.abspath(a.src)) for a in self._actions}
+        taken = {
+            os.path.normcase(os.path.abspath(a.dst))
+            for i, a in enumerate(self._actions)
+            if i != row and a.status == "ok"
+        }
+        occupied = os.path.exists(paths.long_path(dst)) and key not in sources
+        if taken and key in taken or occupied:
+            if self.policy is ConflictPolicy.SKIP:
+                action.dst = dst
+                self._mark(action, "conflict", "目标名称已被占用，按当前策略跳过")
+                self._touch_row(row)
+                return
+            if self.policy is ConflictPolicy.AUTONUMBER:
+                stem, ext = paths.split_ext(name)
+                index = 2
+                candidate = dst
+                while index < 5000:
+                    candidate = os.path.join(folder, f"{stem} ({index}){ext}")
+                    cand_key = os.path.normcase(os.path.abspath(candidate))
+                    if cand_key not in taken and cand_key != key and not (
+                        os.path.exists(paths.long_path(candidate)) and cand_key not in sources
+                    ):
+                        break
+                    index += 1
+                action.dst = candidate
+                self._mark(action, "ok", "与已有名称重复，已按策略自动加序号")
+                self._touch_row(row)
+                return
+            action.dst = dst
+            self._mark(action, "ok", "执行时会覆盖同名文件")
+            self._touch_row(row)
+            return
+
+        action.dst = dst
+        self._mark(action, "ok", "")
+        self._touch_row(row)
 
 
 class RenamePage(QWidget):
@@ -383,6 +503,9 @@ class RenamePage(QWidget):
         head2.addWidget(self.preview_btn)
         head2.addWidget(self.apply_btn)
         preview_card.body.addLayout(head2)
+        preview_card.body.addWidget(
+            hint_label("预览可改：双击「新名称」单元格输入想要的名称；点「状态」列的「将改名」可切成「跳过」。")
+        )
 
         self.table = QTableView()
         self.table.setModel(self._preview_model)
@@ -392,7 +515,12 @@ class RenamePage(QWidget):
         self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(26)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        self.table.setToolTip(
+            "双击「新名称」单元格可直接输入想要的名称；点「状态」列的「将改名」可改成「跳过」"
+        )
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -405,7 +533,31 @@ class RenamePage(QWidget):
         self.add_btn.clicked.connect(lambda: self._add_row(None))
         self.preview_btn.clicked.connect(self.preview)
         self.apply_btn.clicked.connect(self.apply)
+        self.table.clicked.connect(self._on_preview_clicked)
+        self._preview_model.edited.connect(self._refresh_preview_stats)
+        self.policy.currentIndexChanged.connect(
+            lambda *_: setattr(self._preview_model, "policy", combo_policy(self.policy))
+        )
         self._add_row(rename.AddSuffix("(1)"))
+
+    # ------------------------------------------------------------ 预览交互
+    def _on_preview_clicked(self, index) -> None:
+        """点状态列即切换：将改名 ⇄ 跳过。"""
+        if index.isValid() and index.column() == 2:
+            self._preview_model.toggle_skip(index.row())
+
+    def _refresh_preview_stats(self) -> None:
+        counts = self._preview_model.counts()
+        total = len(self._preview_model.actions())
+        if not total:
+            self.preview_stats.setText("规则已修改，请重新预览")
+            self.apply_btn.setEnabled(False)
+            return
+        self.preview_stats.setText(
+            f"匹配 {total} 个 ｜ 将改名 {counts['ok']} ｜ 跳过 {counts['skip']} "
+            f"｜ 冲突 {counts['conflict']} ｜ 错误 {counts['error']}"
+        )
+        self.apply_btn.setEnabled(bool(counts["ok"]))
 
     # ------------------------------------------------------------ 规则操作
     def _add_row(self, rule: rename.Rule | None) -> None:
@@ -522,15 +674,9 @@ class RenamePage(QWidget):
 
         if tag == "rename:preview":
             actions = data.get("actions", [])
+            self._preview_model.policy = combo_policy(self.policy)
             self._preview_model.set_actions(actions)
-            todo = sum(1 for a in actions if a.status == "ok")
-            skipped = sum(1 for a in actions if a.status == "skip")
-            conflicts = sum(1 for a in actions if a.status == "conflict")
-            errors = sum(1 for a in actions if a.status == "error")
-            self.preview_stats.setText(
-                f"匹配 {data.get('records', 0)} 个文件 ｜ 将改名 {todo} ｜ 跳过 {skipped} ｜ 冲突 {conflicts} ｜ 错误 {errors}"
-            )
-            self.apply_btn.setEnabled(bool(todo))
+            self._refresh_preview_stats()
             if not actions:
                 QMessageBox.information(self, "预览结果", "没有匹配到文件，请检查目录和筛选条件。")
             return

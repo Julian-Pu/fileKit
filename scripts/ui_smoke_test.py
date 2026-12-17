@@ -24,7 +24,7 @@ from PySide6.QtGui import QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QStyleOptionViewItem  # noqa: E402
 
 from filekit.ui.main_window import MainWindow  # noqa: E402
-from filekit.ui.theme import apply_theme  # noqa: E402
+from filekit.ui.theme import ThemePrefs, apply_theme, save_prefs  # noqa: E402
 from filekit.ui.widgets import FileTableModel, LocateButtonDelegate  # noqa: E402
 from filekit.core import journal  # noqa: E402
 
@@ -74,7 +74,8 @@ def run_action(app: QApplication, window: MainWindow, action, timeout: float = 9
 def main() -> int:
     demo = build_demo()
     app = QApplication(sys.argv)
-    apply_theme(app)
+    save_prefs(ThemePrefs())  # 每次从日间默认外观开始，测试结果与上次遗留设置无关
+    apply_theme(app, ThemePrefs())
     window = MainWindow()
     window.show()
     app.processEvents()
@@ -180,6 +181,34 @@ def main() -> int:
     if plan_rows != 5:
         failures.append(f"预览行数应为 5，实际 {plan_rows}")
 
+    # 2b) 预览可交互：点状态列切「跳过」，双击新名称改成自己想要的
+    model = rename_page._preview_model
+    model.toggle_skip(0)
+    app.processEvents()
+    if model.actions()[0].status != "skip":
+        failures.append(f"点状态列没有切到跳过：{model.actions()[0].status}")
+    rename_page._on_preview_clicked(model.index(1, 2))
+    app.processEvents()
+    if model.actions()[1].status != "skip":
+        failures.append(f"点击第 2 行状态列未生效：{model.actions()[1].status}")
+    print("跳过统计：", rename_page.preview_stats.text())
+    if "跳过 2" not in rename_page.preview_stats.text():
+        failures.append(f"跳过计数不正确：{rename_page.preview_stats.text()}")
+    model.setData(model.index(2, 1), "手工名字.mp4")
+    app.processEvents()
+    if model.actions()[2].new_name != "手工名字.mp4":
+        failures.append(f"键入新名称未生效：{model.actions()[2].new_name}")
+    if not rename_page.apply_btn.isEnabled():
+        failures.append("仍有可执行项时执行按钮被禁用")
+    # 改回将改名，确保后面照常执行
+    model.toggle_skip(1)
+    app.processEvents()
+    if model.actions()[1].status == "skip":
+        failures.append("再次点击跳过项没有恢复为将改名")
+    print("恢复后首行状态：", model.actions()[0].status, "｜", model.actions()[1].status)
+    if not run_action(app, window, rename_page.preview_btn.click):
+        failures.append("重命名重新预览超时")
+
     # 3) 时间归档预览
     archive_page = window.pages[2]
     archive_page.picker.set_path(demo)
@@ -229,6 +258,17 @@ def main() -> int:
     print("空文件夹：", [os.path.basename(p) for p in empties])
     if len(empties) != 2:
         failures.append(f"应有 2 个空文件夹，实际 {len(empties)}")
+    maint_page.list.setCurrentRow(0)
+    app.processEvents()
+    print("空目录选中提示：", maint_page.stats.text())
+    if "选中：" not in maint_page.stats.text() or not maint_page.open_btn.isEnabled():
+        failures.append("空目录页没有显示选中路径或「打开所选」未启用")
+    # 缺失目录必须明确失败（以前会悄悄打开上级目录，看着像“打开不准”）
+    from filekit.ui.widgets import open_folder as _open_folder
+
+    ghost = os.path.join(demo, "不存在的目录")
+    if _open_folder(ghost):
+        failures.append("目录不存在却返回打开成功")
 
     # 6) 通过界面真正执行重命名，再从操作记录页撤销
     QMessageBox.exec = lambda self: QMessageBox.StandardButton.Yes
@@ -307,6 +347,47 @@ def main() -> int:
             failures.append("操作记录选中后没有视觉变化")
     else:
         failures.append("没有操作记录，无法验证选中效果")
+
+    # 6) 主题：切夜间要真的换掉样式表，自定义主色要落到调色板，最后恢复日间
+    before_qss = app.styleSheet()
+    journal_page.night_radio.setChecked(True)
+    app.processEvents()
+    dark_qss = app.styleSheet()
+    print("夜间样式长度：", len(dark_qss), "｜ 主色：", journal_page.swatch.toolTip())
+    if "#12141A" not in dark_qss or dark_qss == before_qss:
+        failures.append("切到夜间主题后样式表没有变化")
+    index = journal_page.skin_combo.findData("custom")
+    journal_page.skin_combo.setCurrentIndex(index)
+    journal_page._accent = "#12A594"
+    journal_page._bg = "#101E1C"
+    journal_page._on_appearance_changed()
+    app.processEvents()
+    custom_qss = app.styleSheet()
+    print("自定义皮肤：", journal_page.swatch.toolTip(), "｜ 背景生效：", "#101E1C" in custom_qss)
+    if "#12A594" not in custom_qss or "#101E1C" not in custom_qss:
+        failures.append("自定义主色/背景没有应用")
+    if journal_page.accent_btn.isEnabled() is False:
+        failures.append("自定义皮肤下取色按钮应可用")
+    journal_page._reset_appearance()
+    app.processEvents()
+    print("恢复默认后主色：", journal_page.swatch.toolTip())
+    if "#2F6BFF" not in journal_page.swatch.toolTip():
+        failures.append("恢复默认外观没有回到经典蓝")
+
+    # 7) 清除操作记录
+    journal_page.refresh()
+    app.processEvents()
+    before_count = records.count()
+    if not journal_page.clear_btn.isEnabled():
+        failures.append("有记录时清除按钮未启用")
+    journal_page.clear_btn.click()
+    app.processEvents()
+    remaining = sorted(os.listdir(journal.journal_dir()))
+    print(f"清除记录：{before_count} 条 → 列表 {records.count()} 条，磁盘剩余 {len([n for n in remaining if n.endswith('.json')])} 个")
+    if records.count() != 0 or [n for n in remaining if n.endswith(".json")]:
+        failures.append("清除操作记录后仍有残留")
+    if journal_page.clear_btn.isEnabled():
+        failures.append("记录清空后清除按钮应禁用")
 
     window.close()
     shutil.rmtree(demo, ignore_errors=True)
