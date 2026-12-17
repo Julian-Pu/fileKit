@@ -248,6 +248,15 @@ def main() -> int:
         failures.append(f"应有 1 组重复，实际 {groups}")
     dupe_page.mark_extras()
     print("待清理勾选：", len(dupe_page.checked_paths()))
+    if not dupe_page.checked_paths():
+        failures.append("勾选多余副本没有勾上任何文件")
+    # 勾选后三个清理按钮必须可用（此前只在任务结束时按旧状态刷新，一直是灰的）
+    if not all(b.isEnabled() for b in (dupe_page.recycle_btn, dupe_page.purge_btn, dupe_page.move_btn)):
+        failures.append("勾选重复文件后 回收站/永久删除/移动到 仍不可点")
+    dupe_page.clear_marks()
+    app.processEvents()
+    if any(b.isEnabled() for b in (dupe_page.recycle_btn, dupe_page.purge_btn, dupe_page.move_btn)):
+        failures.append("清空勾选后清理按钮应重新禁用")
 
     # 5) 空文件夹
     maint_page = window.pages[4]

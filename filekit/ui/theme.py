@@ -291,11 +291,12 @@ QListWidget#Records::item:selected:!active {
     background: $record_sel_inactive; color: $record_sel_text; border-left: 3px solid $accent_border;
 }
 QTableView::item:selected, QTreeWidget::item:selected { background: $accent_soft; color: $selection_text; }
-QListView::indicator, QListWidget#Records::indicator {
+QListView::indicator, QListWidget#Records::indicator, QTreeWidget::indicator, QTreeView::indicator {
     width: 14px; height: 14px; border: 1px solid $field_border;
     border-radius: 4px; background: $field_bg;
 }
-QListView::indicator:checked, QListWidget#Records::indicator:checked {
+QListView::indicator:checked, QListWidget#Records::indicator:checked,
+QTreeWidget::indicator:checked, QTreeView::indicator:checked {
     background: $accent; border-color: $accent; image: $check_img;
 }
 QHeaderView::section {

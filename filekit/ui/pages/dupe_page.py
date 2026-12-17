@@ -112,6 +112,7 @@ class DupePage(QWidget):
         for btn in (self.recycle_btn, self.purge_btn, self.move_btn):
             btn.setFixedHeight(30)
             btn.setEnabled(False)
+            btn.setToolTip("先在下方勾选要清理的副本（「勾选多余副本」可一键标记）")
             toolbar.addWidget(btn)
         list_card.body.addLayout(toolbar)
 
@@ -324,14 +325,18 @@ class DupePage(QWidget):
             self._pending = tag
             self.scan_btn.setEnabled(False)
             self.stop_btn.setEnabled(True)
+            self._enable_actions(False)
 
     def _finish(self) -> None:
         self._pending = ""
         self.scan_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
-        self.recycle_btn.setEnabled(bool(self._groups))
-        self.purge_btn.setEnabled(bool(self._groups))
-        self.move_btn.setEnabled(bool(self._groups))
+        # 三个清理按钮的可用状态由「已勾选多少」决定，统一在 _update_stats 里刷新
+        self._update_stats()
+
+    def _enable_actions(self, enabled: bool) -> None:
+        for btn in (self.recycle_btn, self.purge_btn, self.move_btn):
+            btn.setEnabled(enabled)
 
     def _on_task_done(self, payload: dict) -> None:
         tag = payload.get("tag", "")
@@ -381,3 +386,4 @@ class DupePage(QWidget):
         else:
             text += " ｜ 勾选要清理的副本（每组保留一个）"
         self.stats.setText(text)
+        self._enable_actions(bool(checked) and not self._pending)

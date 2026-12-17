@@ -149,6 +149,8 @@ python run.py            # 图形界面
 
 选择目录 → 设置最小大小（默认 1MB，避免空文件刷屏）→ 开始查找。结果按「可释放空间」排序，点「勾选多余副本」按保留策略自动打勾，然后移入回收站或移到别的盘。
 
+勾选之后右上角的「移入回收站 / 永久删除 / 移动到…」才会亮起（未勾选时保持灰色，避免误点），底部的「已勾选 N 项」会同步显示能释放多少空间；「清空勾选」后又回到灰色。
+
 ### 5. 空文件夹清理
 
 找出完全没有文件的目录（包括只装着空目录的父目录），列表按深度从深到浅排列，勾选后删除。想先核对再删：单击任意一行，底部会显示选中目录的完整路径，双击行或点「打开所选」会在资源管理器里直接打开该空文件夹；目录若已被别处删掉，会明确提示「已不存在」，不会悄悄打开它的上级目录。
@@ -293,7 +295,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Cli
 ```powershell
 git init -b main
 git add .
-git commit -m "feat: FileKit 1.4.0 文件批量管理工具"
+git commit -m "feat: FileKit 1.4.1 文件批量管理工具"
 
 # GitHub
 git remote add github https://github.com/Julian-Pu/fileKit.git
@@ -304,9 +306,9 @@ git remote add gitee https://gitee.com/zihengpu/file-kit.git
 git push -u gitee main
 
 # 打标签（只作为版本标记，不自动发 Release、不上传 exe）
-git tag v1.4.0
-git push github v1.4.0
-git push gitee v1.4.0
+git tag v1.4.1
+git push github v1.4.1
+git push gitee v1.4.1
 ```
 
 > 国内网络直连 `github.com:443` 常被阻断。可行做法是走 SSH 的 443 端口（`ssh.github.com:443`）+ 仓库部署密钥，具体配置见 [docs/部署与发版指南.md](docs/部署与发版指南.md) 第 8 节。
